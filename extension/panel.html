@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>页摘 · 阅读助手</title>
+  <link rel="icon" href="icon32.png">
+  <link rel="stylesheet" href="panel.css">
+  <script src="panel.js" type="module"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="icon48.png" alt="" width="29" height="29">页摘</div>
+  <nav><button data-view="chat" aria-current="page">提问</button><button data-view="library">收藏</button></nav>
+  <button id="lock" class="icon" data-icon="lock" title="解锁或创建本地收藏库" aria-label="解锁或创建本地收藏库"></button>
+  <button data-view="settings" class="icon" data-icon="settings" title="设置" aria-label="设置"></button>
+</header>
+<main id="chat">
+  <div id="session" class="bar" hidden><span id="sessionTitle">当前对话</span><button id="reset" data-icon="plus">新对话</button></div>
+  <div class="scroll" id="reader">
+    <section id="welcome">
+      <svg class="art" viewBox="0 0 148 106" aria-hidden="true">
+        <ellipse cx="75" cy="93" rx="55" ry="6" fill="#ddece8"/>
+        <g stroke="#1c685e" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+          <path d="M14 35 58 23Q67 22 74 29Q81 22 90 23L134 35V93L87 87Q76 86 74 93Q72 86 61 87L14 93Z" fill="#46998c"/>
+          <path d="M21 27Q49 17 74 29Q99 17 127 27V84Q97 75 74 88Q51 75 21 84Z" fill="#fff"/>
+          <path d="M74 29V88"/>
+          <path d="M32 39Q47 35 61 40M32 49Q47 45 61 50M32 59Q47 55 54 58M85 54Q100 49 116 52M85 64Q100 59 110 61" stroke="#80b5a7"/>
+          <path d="M98 18Q105 16 113 18V45L105 39L98 45Z" fill="#ffc585"/>
+          <path d="M40 4V15M34.5 9.5H45.5M136 13V19M133 16H139M8 55V61M5 58H11"/>
+        </g>
+      </svg>
+      <h1>想读懂哪一段？</h1>
+      <p>选中文字后右键「用页摘提问」<br>或从当前网页添加内容</p>
+      <div class="sources">
+        <button data-source="quote" data-icon="quote">划词</button>
+        <button data-source="shot" data-icon="shot">截图</button>
+        <button data-source="page" data-icon="page">网址</button>
+      </div>
+      <button id="setup" class="link" data-view="settings">配置 AI 服务与收藏库</button>
+    </section>
+    <div id="messages" role="log" aria-label="对话记录"></div>
+  </div>
+  <footer>
+    <div id="captureHint" role="status" hidden>在网页拖动框选区域，按 Esc 取消</div>
+    <div id="attachment" hidden>
+      <div class="row"><strong id="sourceName"></strong><button id="remove" class="icon" data-icon="close" title="移除引用" aria-label="移除引用"></button></div>
+      <div id="preview"></div>
+      <img id="shot" alt="将发送的截图" hidden>
+      <label class="check" id="includePage" hidden><input id="includeText" type="checkbox">附上当前页正文（最多 16,000 字）</label>
+      <details id="excerpt" hidden><summary>检查将发送的正文</summary><div id="pageText"></div></details>
+    </div>
+    <div id="suggestions" hidden><button>解释一下</button><button>提炼要点</button><button>翻译成中文</button></div>
+    <div class="composer">
+      <textarea id="prompt" rows="3" autocomplete="off" aria-label="输入问题" placeholder="输入问题，Enter 发送…" maxlength="12000"></textarea>
+      <div class="tools">
+        <button class="icon" data-source="quote" data-icon="quote" title="引用选中文字" aria-label="引用选中文字"></button>
+        <button class="icon" data-source="shot" data-icon="shot" title="框选截图" aria-label="框选截图"></button>
+        <button class="icon" data-source="page" data-icon="page" title="添加当前网址" aria-label="添加当前网址"></button>
+        <select id="provider" aria-label="本次提问服务"><option value="bailian">百炼</option><option value="openai">OpenAI · 付费</option></select>
+        <button class="primary icon" id="send" data-icon="send" title="发送" aria-label="发送"></button>
+      </div>
+    </div>
+    <div class="bar" id="below"><span id="modelHint"></span><button id="handoff">手动问答</button></div>
+  </footer>
+</main>
+<main id="library" class="pane" hidden>
+  <div class="row"><h1>我的收藏</h1><button id="sync" data-icon="sync">立即同步</button></div>
+  <p id="status" role="status"></p>
+  <input type="search" id="search" aria-label="搜索收藏" placeholder="搜索问题、回答或来源…">
+  <div id="results"></div>
+</main>
+<main id="settings" class="pane" hidden>
+  <h1>设置</h1>
+  <div class="tabs"><button id="aiTab" aria-controls="configure" aria-pressed="true">AI 服务</button><button id="cloudTab" aria-controls="cloud" aria-pressed="false">Dropbox</button><button id="baiduTab" aria-controls="baidu" aria-pressed="false">百度网盘</button></div>
+  <form id="configure">
+    <label>提问偏好<select id="policy"><option value="prefer">百炼优先 · OpenAI 仅手动单次使用</option><option value="bailian">只用百炼</option><option value="openai">只用 OpenAI（每次按量付费）</option></select></label>
+    <h2>百炼 Token Plan</h2>
+    <p>仅连接北京地域套餐，不转按量付费。个人版输入和回答会用于服务改进。<a href="https://help.aliyun.com/zh/model-studio/token-plan-permissions-and-usage" target="_blank" rel="noopener noreferrer">套餐规范</a>限编程或智能体工具交互使用，未明确允许本插件。</p>
+    <label class="check"><input type="checkbox" id="allowed">我已向百炼确认本工具适用，启用手动直连</label>
+    <label>套餐 API Key<input id="bailianKey" placeholder="sk-sp-…" type="password" autocomplete="off" spellcheck="false"></label>
+    <label>百炼模型<input id="bailianModel" list="models" required spellcheck="false"><datalist id="models"><option>qwen3.8-flash</option><option>qwen4-max</option><option>qwen3.8-max</option></datalist></label>
+    <p class="caption" id="planCost">测试发送「只回复 OK」，占用一次套餐请求。</p>
+    <div class="probe"><span id="bailianStatus" role="status"></span><button type="button" id="bailianTest" aria-label="测试百炼连接" aria-describedby="planCost">测试连接</button></div>
+    <h2>OpenAI · 按量付费</h2>
+    <label>OpenAI API Key<input id="openaiKey" type="password" autocomplete="off" placeholder="sk-…（可选）" spellcheck="false"></label>
+    <label>OpenAI 模型<input id="openaiModel" required spellcheck="false"></label>
+    <div class="probe"><span id="openaiStatus" role="status"></span><button type="button" id="openaiTest" aria-label="测试 OpenAI 连接" aria-describedby="modelCheck">测试连接</button></div>
+    <p class="caption" id="modelCheck">只查询所填模型的信息，不发送问题、不生成回答。</p>
+    <p>密钥仅加密保存在本机，不随收藏同步。测试不会保存设置。截图需选择支持图片输入的模型。</p>
+    <button class="primary full" type="submit">保存设置</button>
+  </form>
+  <section id="cloud" hidden>
+    <h2>Dropbox 双向同步</h2>
+    <div class="probe"><span id="dropboxStatus" role="status"></span><button id="dropboxTest" aria-label="测试 Dropbox 连接">测试连接</button></div>
+    <p id="cloudStatus" role="status"></p>
+    <details id="dropboxGuide" open><summary>配置应用与回调地址</summary>
+    <ol>
+      <li>在 <a href="https://www.dropbox.com/developers/console/apps" target="_blank" rel="noopener noreferrer">Dropbox 应用控制台</a> 打开页摘对应的应用。新建时选 Scoped access → <b>App folder</b>，不要开放整个网盘。</li>
+      <li>在 Permissions 勾选 <code>files.metadata.read</code>、<code>files.content.read</code> 和 <code>files.content.write</code>，点击 <b>Submit</b>。</li>
+      <li>在 Settings → OAuth 2 开启 <b>Allow public clients</b>，允许插件使用 PKCE 授权。</li>
+      <li>在 <b>Redirect URIs</b> 粘贴下方地址并点击 <b>Add</b>。保留结尾的 /，不要加 baidu。</li>
+    </ol>
+    <div class="copyrow"><input id="redirect" readonly aria-label="Dropbox 回调地址"><button id="copyRedirect">复制</button></div></details>
+    <label>App key（不要填写 App secret）<input id="clientId" autocomplete="off" spellcheck="false"></label>
+    <p>授权后会自动同步本机所有加密收藏和删除记录。侧栏关闭或锁定后暂停。测试只读取应用目录信息。</p>
+    <button class="primary full" id="connect">授权并同步</button>
+    <button id="disconnect" class="full" hidden>断开本地连接</button>
+    <p class="caption">换设备时使用同一 App key 和主密码。请勿在 Dropbox 中移动或删除密文和校验文件。</p>
+  </section>
+  <section id="baidu" hidden>
+    <h2>百度网盘备份</h2>
+    <div class="probe"><span id="baiduStatus" role="status"></span><button id="baiduTest" aria-label="测试百度网盘连接">测试连接</button></div>
+    <p>文字收藏先在本机加密，每次备份都保留旧版本。「测试连接」只读目录。还没有收藏时，点「立即加密备份」可选择上传测试文件。</p>
+    <details id="baiduGuide" open><summary>配置应用与回调地址</summary>
+      <ol>
+        <li>在<a href="https://pan.baidu.com/union/console/applist" target="_blank" rel="noopener noreferrer">百度网盘开放平台</a>确认软件应用有上传权限。</li>
+        <li>在「应用详情 → 安全设置」添加以下授权回调地址，修改后可能需等待 1 小时。</li>
+      </ol>
+      <div class="copyrow"><input id="baiduRedirect" readonly aria-label="百度网盘回调地址"><button id="copyBaiduRedirect">复制</button></div>
+    </details>
+    <div id="baiduFields">
+      <label>AppKey（不要填写 SecretKey）<input id="baiduKey" autocomplete="off" spellcheck="false"></label>
+      <label>应用名称<input id="baiduName" placeholder="与控制台完全一致" maxlength="12" autocomplete="off" spellcheck="false"></label>
+      <p class="caption">使用简化授权，有效期通常为 30 天，到期后需重新授权。授权不会自动上传收藏。</p>
+    </div>
+    <p id="baiduFolder"></p>
+    <p id="baiduLast" class="caption"></p>
+    <button class="primary full" id="baiduConnect">授权百度网盘</button>
+    <button class="primary full" id="backupNow" hidden>立即加密备份</button>
+    <button class="full" id="baiduDisconnect" hidden>断开本地连接</button>
+    <p id="baiduResult" role="status"></p>
+    <h2 class="section">从历史备份恢复</h2>
+    <p>从百度网盘「我的应用数据」下载对应应用的备份，用相同主密码解锁后选择文件。无需网盘连接。</p>
+    <label>选择加密备份（最多 32 MB）<input type="file" id="restoreFile" accept=".json,application/json"></label>
+    <p id="restoreResult" role="status"></p>
+  </section>
+</main>
+<dialog id="emptyBackup" aria-labelledby="emptyTitle" aria-describedby="emptyHint uploadHint">
+  <h2 id="emptyTitle">本机还没有收藏</h2>
+  <p id="emptyHint">要备份回答，请先在「提问」页点击回答下方的「收藏」。</p>
+  <p id="uploadHint">只想验证上传？可以向百度网盘的应用目录写入 1 KB 随机数据。测试文件不含收藏，不计入备份，之后可自行删除。</p>
+  <div class="actions"><button data-close autofocus>取消</button><button data-close id="baiduUploadTest" class="primary">上传测试文件</button></div>
+</dialog>
+<dialog id="confirmRestore"><h2>恢复缺失的收藏？</h2><p id="restoreInfo"></p><p>保留现有收藏，跳过重复内容。已连接 Dropbox 时，恢复的收藏也会同步到 Dropbox。</p><div class="actions"><button data-close>取消</button><button id="restoreNow" class="primary">确认恢复</button></div></dialog>
+<dialog id="gate"><form id="unlockForm">
+  <h2 id="gateTitle"></h2><p id="gateText"></p>
+  <label>主密码<input id="password" type="password" required autocomplete="off" autofocus></label>
+  <label id="repeatLabel">再次输入<input id="repeat" type="password" autocomplete="off"></label>
+  <p id="gateError" class="error" role="alert"></p>
+  <div class="actions"><button type="button" data-close>取消</button><button id="unlockButton" class="primary" type="submit">解锁</button></div>
+</form></dialog>
+<dialog id="manual">
+  <h2>手动问答</h2><p>未确认百炼直连权限时，可复制到已配置 Token Plan 的 Qoder 等工具，手动提问，粘贴回答后收藏。截图需单独粘贴。</p>
+  <textarea id="transfer" aria-label="待复制的问题" rows="4" readonly></textarea>
+  <div class="actions"><button id="copyQuestion">复制问题</button><button id="copyShot">复制截图</button></div>
+  <label>粘贴回答<textarea id="manualAnswer" rows="5"></textarea></label>
+  <div class="actions"><button data-close>取消</button><button id="record" class="primary">加入对话</button></div>
+</dialog>
+<dialog id="confirmDelete"><h2>删除这条收藏？</h2><p>删除会同步到已连接的 Dropbox 和其他设备。百度网盘中已有的备份不受影响。</p><div class="actions"><button data-close>取消</button><button id="deleteNow" class="danger">确认删除</button></div></dialog>
+<dialog id="notice"><h2>请留意</h2><p id="noticeText"></p><div class="actions"><button data-close>知道了</button></div></dialog>
+<div id="toast" role="status" hidden></div>
+</body>
+</html>

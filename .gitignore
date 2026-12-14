@@ -1,0 +1,8 @@
+.DS_Store
+/Yezhai-Chrome-*.zip
+.env
+.env.*
+*.pem
+*.key
+*.crx
+/yez-*.json
