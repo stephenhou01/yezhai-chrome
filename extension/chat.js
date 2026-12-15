@@ -2,6 +2,8 @@ import { $, all, action, element, decorate, handle, copy, toast, warn } from './
 import { getQuote, getShot, getPage, pageText, shareURL } from './source.js';
 import { ask, names, promptFor, checkProvider } from './ai.js';
 import { saveClip } from './library.js';
+import {usageLabel} from './usage.js';
+import {commands} from './commands.js';
 
 const labels = {quote:'划词', shot:'截图', page:'网址'};
 const examples = {quote:'请解释这段文字。',shot:'请解释截图中的内容。',page:'请概括这篇网页的核心内容。'};
@@ -50,6 +52,7 @@ function attach(value) {
   history = [];
   display();
   $('prompt').focus();
+  if(value?.commandId)useCommand(value.commandId).catch(handle);
 }
 export function attachQuote(value) {
   if (busy) { pending = value; toast('划词已暂存，当前操作结束后引用'); }
@@ -71,10 +74,16 @@ $('reset').onclick = () => {
   attach(null);
   refreshModel();
 };
-for (const node of all('#suggestions button')) node.onclick = () => {
-  $('prompt').value = node.textContent;
+export async function useCommand(id){
+  const reference=source;
+  const {items,send:direct}=await commands();
+  const item=items.find(c=>c.id===id);
+  if(!item||busy||!reference||reference!==source)return;
+  if($('prompt').value.trim()&&!confirm('替换当前未发送的问题？'))return;
+  $('prompt').value = item.prompt;
   $('prompt').focus();
-};
+  if(direct)await send();
+}
 for (const node of all('[data-source]')) node.onclick = async () => {
   const type = node.dataset.source;
   setBusy(true);
@@ -162,14 +171,6 @@ async function send() {
   const question = makeQuestion();
   if (!question) return toast('请输入问题，或添加一段网页内容。');
   const provider = $('provider').value;
-  if (!app.isOpen()) {
-    return app.access(() => {
-      if (app.config.policy === 'prefer') $('provider').value = provider;
-      modelHint();
-      try { checkProvider($('provider').value,app.config); toast('已解锁，请确认服务后再次发送'); }
-      catch { app.openSettings(); toast('请先配置服务，或返回提问使用手动问答'); }
-    });
-  }
   try { checkProvider(provider, app.config); }
   catch (e) { app.openSettings(); warn(e.message); return; }
   const model = names[provider] + ' · ' + app.config[provider + 'Model'];
@@ -180,14 +181,28 @@ async function send() {
   active = new AbortController();
   setBusy(true);
   try {
-    const answer = await ask({provider,config:app.config,question,source:reference,history,signal:active.signal,onText:text => {
+    let info;
+    const modelId=app.config.openaiModel;
+    const answer = await ask({provider,config:app.config,question,source:reference,history,signal:active.signal,onInfo:value=>{info=value},onText:text => {
       const reader = $('reader');
       const nearEnd = reader.scrollHeight - reader.scrollTop - reader.clientHeight < 90;
       node.textContent = text;
       if (nearEnd) scrollToEnd();
     }});
+    if(info?.limited&&!answer.trim()){
+      node.classList.add('error');
+      node.textContent='已达到输出上限，尚未生成正文。请调高上限或降低推理强度。';
+      node.after(element('div',usageLabel(modelId,info.usage),'usage'));
+      scrollToEnd();
+      return;
+    }
     history = history.concat({role:'user',content:question},{role:'assistant',content:answer}).slice(-6);
     complete({question,reference,model,answer,node});
+    if(provider==='openai'){
+      node.after(element('div',usageLabel(modelId,info?.usage),'usage'));
+      if(info?.limited)node.after(element('div','已达输出上限，回答未完。可继续追问或调高上限。','limitNote'));
+      scrollToEnd();
+    }
     $('prompt').value = '';
   } catch (e) {
     node.classList.add('error');

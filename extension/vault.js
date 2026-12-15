@@ -27,15 +27,6 @@ async function query(name, mode, perform) {
 export const getHeader = () => query('private', 'readonly', s => s.get('header'));
 export const allRows = () => query('clips', 'readonly', s => s.getAll());
 
-export function replaceIfCurrent(old, next) {
-  return query('clips', 'readwrite', store => {
-    const request = store.get(next.id);
-    request.onsuccess = () => {
-      if (request.result?.box.iv === old?.box.iv) store.put(next);
-    };
-  });
-}
-
 export function base64(bytes) {
   let binary = '';
   for (let i = 0; i < bytes.length; i += 16384) binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
@@ -66,49 +57,21 @@ export async function decrypt(key, label, box) {
   return JSON.parse(decoder.decode(plain));
 }
 
-export async function unlock(password, create) {
+export async function legacyKey(password,marker) {
   const master = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveKey']);
-  const header = await getHeader();
-  if (!header && (!create || password.length < 10)) throw Error('请设置至少 10 位的主密码。');
-  const salt = header ? header.salt : base64(crypto.getRandomValues(new Uint8Array(16)));
-  const key = await derive(master, salt);
-  if (header) {
-    try { await decrypt(key, 'check', header.check); }
-    catch { throw Error('主密码不正确或本地密钥校验失败。'); }
-  } else {
-    const check = await encrypt(key, 'check', '页摘');
-    await query('private', 'readwrite', s => s.add({salt, check}, 'header'));
-  }
-  let remote;
+  return derive(master,marker.salt);
+}
+
+export async function unlock(password) {
+  const header=await getHeader();
+  if(!header) throw Error('未找到旧版收藏库。');
+  const key=await legacyKey(password,header);
+  try {await decrypt(key,'check',header.check)}
+  catch {throw Error('主密码不正确或旧版数据已损坏。')}
   return {
-    key,
-    async cloudKey(marker) {
-      if (marker.salt === salt) return key;
-      if (remote?.salt !== marker.salt) remote = { salt:marker.salt, key:await derive(master, marker.salt) };
-      return remote.key;
-    },
     async read(name) {
       const box = await query('private', 'readonly', s => s.get(name));
       return box ? decrypt(key, name, box) : null;
-    },
-    async write(name, value) {
-      const box = await encrypt(key, name, value);
-      return query('private', 'readwrite', s => s.put(box, name));
-    },
-    async save(id, clip) {
-      const box = await encrypt(key, id, clip);
-      return query('clips', 'readwrite', s => s.put({id, box}));
-    },
-    async restore(clips) {
-      const rows = [];
-      for (const clip of clips) {
-        // New IDs keep restored copies independent of Dropbox deletion records.
-        const id = crypto.randomUUID();
-        rows.push({id, box:await encrypt(key, id, clip)});
-      }
-      await query('clips', 'readwrite', store => {
-        for (const row of rows) store.add(row);
-      });
     },
     async clips() {
       const clips = [];

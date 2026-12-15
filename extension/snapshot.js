@@ -11,6 +11,16 @@ function entry({time, question, answer, model, title, url, quote}) {
 
 export class EmptyLibraryError extends Error {}
 
+export async function plainSnapshot(vault) {
+  const clips=(await vault.clips()).map(entry);
+  if(!clips.length)throw new EmptyLibraryError('还没有收藏。');
+  const time=Date.now();
+  const file=new Blob([JSON.stringify({format:'yezhai-backup-v2',time,clips})],{type:'application/json'});
+  if(file.size>maxSize)throw Error('备份超过 32 MB。');
+  return {file,name:'yez-backup-'+time+'-'+crypto.randomUUID()+'.json',count:clips.length,time};
+}
+
+// Legacy fixture writer, retained for compatibility tests.
 export async function snapshot(vault) {
   const clips = (await vault.clips()).map(entry);
   if (!clips.length) throw new EmptyLibraryError('还没有收藏，未创建空备份。');
@@ -28,9 +38,7 @@ export async function readSnapshot(vault, file) {
   if (file.size > maxSize) throw Error('请选择不超过 32 MB 的页摘备份。');
   try {
     const data = JSON.parse(await file.text());
-    if (data?.format !== label) throw Error();
-    const key = await vault.cloudKey(data);
-    const saved = await decrypt(key, label, data.box);
+    const saved = data?.format==='yezhai-backup-v2' ? data : data?.format===label ? await decrypt(await vault.cloudKey(data),label,data.box) : null;
     if (!Number.isFinite(saved?.time) || !Array.isArray(saved.clips) || !saved.clips.length) throw Error();
     return {time:saved.time, clips:saved.clips.map(entry)};
   } catch {

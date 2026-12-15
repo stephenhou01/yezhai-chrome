@@ -1,15 +1,48 @@
 {
   "manifest_version": 3,
   "name": "页摘 · 阅读助手",
-  "version": "1.1.4",
-  "description": "划词、截图和网页提问。本地加密收藏，可选 Dropbox 同步与百度网盘历史备份。",
+  "version": "2.4.1",
+  "description": "划词、截图和网页提问。游客本地收藏，可选页摘云、Dropbox 和百度网盘同步。",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu9dX0zujp2cr1LiF4YGx7iIswnIoAKVIU6hydRYNUV0A2RG8FuQIO4WefZMZsM3K+1Qv2EyAhg5U6gIczPJUFZsOEb28zZgZfeFed8KAwkTnNTh1fQG67EbZRMfWH86iPgmg8OSUOi6F1FYFAwK5Z7b/TB428JAuIWcwDJGTr+fK4oEOmrwrnua2LsVJrKNADkD/YVfIAe22od1qXuKBel0MrXuqARLIV8GOwvsvTw9AIgsMI7zw9GCfhsomew1BiD8gHhO1XjIMq2FyuA+nB5aqy19/7IrVAirWz8f7xTlkpAnyIlSx5CqZVVVdML1O9wEwKyAxwaeuBeYLAXgZOwIDAQAB",
-  "icons": {"16":"icon16.png", "32":"icon32.png", "48":"icon48.png", "128":"icon128.png"},
-  "permissions": ["sidePanel", "activeTab", "scripting", "contextMenus", "storage", "identity"],
-  "host_permissions": ["https://token-plan.cn-beijing.maas.aliyuncs.com/*", "https://api.openai.com/*", "https://api.dropboxapi.com/*", "https://content.dropboxapi.com/*", "https://pan.baidu.com/*", "https://*.pcs.baidu.com/*"],
-  "action": {"default_title":"打开页摘，启用当前页划词与截图"},
-  "background": {"service_worker":"worker.js"},
-  "side_panel": {"default_path":"panel.html"},
-  "content_security_policy": {"extension_pages":"default-src 'self'; script-src 'self'; object-src 'none'; img-src 'self' data:; connect-src https://token-plan.cn-beijing.maas.aliyuncs.com https://api.openai.com https://api.dropboxapi.com https://content.dropboxapi.com https://pan.baidu.com https://*.pcs.baidu.com; base-uri 'none'; frame-ancestors 'none'"}
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
+  },
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "scripting",
+    "contextMenus",
+    "storage",
+    "identity",
+    "alarms",
+    "notifications",
+    "nativeMessaging"
+  ],
+  "host_permissions": [
+    "https://token-plan.cn-beijing.maas.aliyuncs.com/*",
+    "https://api.openai.com/*",
+    "https://api.dropboxapi.com/*",
+    "https://content.dropboxapi.com/*",
+    "https://pan.baidu.com/*",
+    "https://*.pcs.baidu.com/*",
+    "https://*.baidupcs.com/*",
+    "https://yezhai-chrome.vercel.app/*"
+  ],
+  "action": {
+    "default_title": "打开页摘，启用当前页划词与截图"
+  },
+  "background": {
+    "service_worker": "worker.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; img-src 'self' data:; connect-src https://yezhai-chrome.vercel.app https://token-plan.cn-beijing.maas.aliyuncs.com https://api.openai.com https://api.dropboxapi.com https://content.dropboxapi.com https://pan.baidu.com https://*.pcs.baidu.com https://*.baidupcs.com; base-uri 'none'; frame-ancestors 'none'"
+  }
 }

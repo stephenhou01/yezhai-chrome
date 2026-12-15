@@ -1,32 +1,58 @@
-(() => {
-  if (globalThis.pageClipActive) return;
-  globalThis.pageClipActive = true;
-  const host = document.createElement('div');
-  const shadow = host.attachShadow({ mode: 'closed' });
-  const ask = document.createElement('button');
-  ask.textContent = '问页摘';
-  ask.style.cssText = 'all:initial;display:block;font:500 13px/32px system-ui,sans-serif;cursor:pointer;border-radius:7px;background:#11685f;color:white;padding:0 13px;box-shadow:0 3px 14px #132e3530;white-space:nowrap';
-  shadow.append(ask);
-  let quote;
-  const hide = () => host.remove();
-  document.addEventListener('pointerdown', e => { if (e.target !== host) hide(); }, true);
-  document.addEventListener('keydown', hide, true);
-  document.addEventListener('scroll', hide, true);
-  window.addEventListener('pagehide', hide);
-  document.addEventListener('pointerup', event => {
-    if (!event.isTrusted || event.button !== 0 || event.target === host || !(event.target instanceof Element)) return;
-    if (event.target.closest('input, textarea, [contenteditable]')) return;
-    const selection = getSelection();
-    quote = selection?.toString().trim();
-    if (!quote || selection.isCollapsed || !selection.rangeCount || !chrome.runtime?.id) return;
-    const x = Math.max(6, Math.min(innerWidth - 80, event.clientX - 32));
-    const y = event.clientY + 48 < innerHeight ? event.clientY + 10 : event.clientY - 44;
-    host.style.cssText = `all:initial!important;position:fixed!important;top:${y}px!important;left:${x}px!important;z-index:2147483647!important;`;
+(()=>{
+  if(globalThis.pageClipActive)return;
+  globalThis.pageClipActive=true;
+  const host=document.createElement('div'),shadow=host.attachShadow({mode:'closed'});
+  const bar=document.createElement('div');
+  bar.style.cssText='display:flex;flex-wrap:wrap;gap:2px;max-width:min(440px,94vw);max-height:32vh;overflow:auto;padding:4px;background:#fff;border:1px solid #d6e0e1;border-radius:11px;box-shadow:0 4px 24px #132e352a';
+  shadow.append(bar);
+  let items=[];
+  const hide=()=>host.remove();
+  function quote(){
+    const selection=getSelection();
+    if(!selection||selection.isCollapsed||!selection.rangeCount||!chrome.runtime?.id)return '';
+    if(selection.anchorNode?.parentElement?.closest('input,textarea,[contenteditable]'))return '';
+    return selection.toString().trim().slice(0,16000);
+  }
+  function invoke(commandId){
+    const text=quote();hide();
+    if(text)chrome.runtime.sendMessage({type:'quote',text,commandId}).catch(()=>{});
+  }
+  function draw(list){
+    items=list;
+    bar.replaceChildren();
+    for(const item of [{name:'问页摘'},...items]){
+      const b=document.createElement('button');
+      b.textContent=item.name;
+      b.style.cssText='all:initial;cursor:pointer;border-radius:7px;font:500 13px/30px system-ui,sans-serif;padding:0 10px;white-space:nowrap;color:#11685f;background:#e5f3ef';
+      if(!item.id){b.style.background='#11685f';b.style.color='white'}
+      if(item.key)b.title='Alt / ⌥ + '+item.key;
+      b.onpointerdown=e=>e.preventDefault();
+      b.onmousedown=e=>e.preventDefault();
+      b.onclick=e=>{if(e.isTrusted)invoke(item.id)};
+      bar.append(b);
+    }
+  }
+  draw([]);
+  chrome.runtime.sendMessage({type:'actions'}).then(list=>{if(list)draw(list)}).catch(()=>{});
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==='local'&&changes.quickCommands)draw(changes.quickCommands.newValue.items);
+  });
+  document.addEventListener('pointerdown',e=>{if(e.target!==host)hide()},true);
+  document.addEventListener('keydown',e=>{
+    if(e.key==='Escape')hide();
+    if(!e.isTrusted||e.repeat||e.isComposing||!e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||
+      e.target.closest?.('input,textarea,[contenteditable]')||!quote())return;
+    const action=items.find(i=>i.key&&e.code==='Digit'+i.key);
+    if(action){e.preventDefault();e.stopPropagation();invoke(action.id)}
+  },true);
+  document.addEventListener('scroll',hide,true);
+  window.addEventListener('pagehide',hide);
+  document.addEventListener('pointerup',e=>{
+    if(!e.isTrusted||e.button!==0||e.target===host||e.target.closest?.('input,textarea,[contenteditable]')||!quote())return;
+    host.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;top:0!important;left:0!important';
     document.documentElement.append(host);
-  }, true);
-  ask.onpointerdown = e => e.preventDefault();
-  ask.onclick = e => {
-    hide();
-    if (e.isTrusted && chrome.runtime?.id) chrome.runtime.sendMessage({ type: 'quote', text: quote });
-  };
+    const {width,height}=bar.getBoundingClientRect();
+    host.style.setProperty('left',Math.max(4,Math.min(innerWidth-width-5,e.clientX-32))+'px','important');
+    host.style.setProperty('top',Math.max(4,e.clientY+height+12<innerHeight?e.clientY+10:e.clientY-height-9)+'px','important');
+  },true);
 })();

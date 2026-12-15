@@ -1,4 +1,4 @@
-import { base64, encrypt, decrypt, getHeader, allRows, replaceIfCurrent } from './vault.js';
+import { base64, decrypt, legacyKey } from './vault.js';
 
 const api = 'https://api.dropboxapi.com';
 const files = 'https://content.dropboxapi.com/2/files/';
@@ -95,13 +95,15 @@ export async function authorize(clientId, redirect, signal) {
   return { clientId, refresh:grant.refresh_token, account:crypto.randomUUID() };
 }
 
-export function dropbox(auth) {
-  let access, expires = 0;
+export function dropbox(auth,onRefresh) {
+  let access=auth.access, expires=auth.expires||0;
   return async signal => {
     if (Date.now() >= expires) {
       const grant = await token(auth.clientId, { grant_type:'refresh_token', refresh_token:auth.refresh }, signal);
+      if(!grant.access_token || !(grant.expires_in>0))throw new DropboxError('未收到有效的 Dropbox 授权。');
       access = grant.access_token;
       expires = Date.now() + (grant.expires_in - 60) * 1000;
+      if(onRefresh)await onRefresh({access,expires});
     }
     const authHeader = { Authorization:'Bearer ' + access };
     const list = (path, data) => call(api + '/2/files/' + path, {
@@ -112,14 +114,14 @@ export function dropbox(auth) {
         const data = await list('list_folder', { path:'', limit:1 });
         if (!Array.isArray(data?.entries)) throw Error('Dropbox 未返回有效的目录信息。');
       },
-      async list() {
+      async list(prefix) {
         const index = new Map();
         let page = await list('list_folder', { path:'' });
         while (true) {
           for (const file of page.entries) {
-            if (file['.tag'] === 'file' && (file.name === markerName || clipPath.test(file.name))) index.set(file.name, file);
+            if (file['.tag'] === 'file' && (prefix ? file.name.startsWith(prefix) : (file.name === markerName || clipPath.test(file.name)))) index.set(file.name, file);
           }
-          if (!page.has_more) return index;
+          if (!page.has_more) return prefix ? [...index.values()] : index;
           page = await list('list_folder/continue', {cursor:page.cursor});
         }
       },
@@ -135,39 +137,18 @@ export function dropbox(auth) {
   };
 }
 
-export async function sync(vault, cloud, account) {
-  const files = await cloud.list();
-  const marker = files.get(markerName);
-  let key;
-  if (!marker) {
-    if (files.size) throw Error('Dropbox 缺少密钥校验文件，未覆盖已有数据。');
-    await cloud.write(markerName, await getHeader());
-    key = vault.key;
-  } else {
-    const header = await cloud.read(marker);
-    try {
-      key = await vault.cloudKey(header);
-      await decrypt(key, 'check', header.check);
-    } catch { throw Error('Dropbox 使用不同主密码或校验文件已损坏，已停止同步，未覆盖任何收藏。'); }
+export async function readLegacyDropbox(cloud,password) {
+  const files=await cloud.list();
+  if(!files.has(markerName))throw Error('没有找到旧版密钥校验文件。');
+  const header=await cloud.read(files.get(markerName));
+  const key=await legacyKey(password,header);
+  await decrypt(key,'check',header.check);
+  const items=[];
+  for(const [name,file] of files){
+    if(name===markerName)continue;
+    const id=clipPath.exec(name)[1];
+    const clip=await decrypt(key,id,await cloud.read(file));
+    items.push({...clip,id});
   }
-  const rows = new Map((await allRows()).map(r => [r.id, r]));
-  for (const [name, file] of files) {
-    if (name === markerName) continue;
-    const id = clipPath.exec(name)[1];
-    const row = rows.get(id);
-    if (row?.rev === file.rev && row.account === account) { rows.delete(id); continue; }
-    const incoming = await decrypt(key, id, await cloud.read(file));
-    if (!incoming.deleted && (typeof incoming.question !== 'string' || typeof incoming.answer !== 'string' || !Number.isFinite(incoming.time))) throw Error('无效的云端收藏。');
-    // Entries are immutable. An encrypted deletion always wins over an older copy.
-    if (row && !incoming.deleted && (await decrypt(vault.key, id, row.box)).deleted) continue;
-    const box = await encrypt(vault.key, id, incoming);
-    await replaceIfCurrent(row, {id, box, account, rev:file.rev});
-    rows.delete(id);
-  }
-  for (const row of rows.values()) {
-    const name = `yez-${row.id}.json`;
-    const data = await decrypt(vault.key, row.id, row.box);
-    const uploaded = await cloud.write(name, await encrypt(key, row.id, data), files.get(name)?.rev);
-    await replaceIfCurrent(row, {...row, account, rev:uploaded.rev});
-  }
+  return items;
 }

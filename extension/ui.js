@@ -8,6 +8,10 @@ export function element(tag, text, cls) {
 }
 
 const paths = {
+  sidebar:'M3 4h18v16H3ZM10 4v16M6 8h1M6 12h1',
+  write:'M12 4H4v16h16v-8M10 14l1-4 9-9 3 3-9 9z',
+  pin:'M8 3h8M9 3v7l-4 5h14l-4-5V3M12 15v7',
+  trash:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
   lock:'M7 10V7a5 5 0 0 1 10 0v3M12 14v3M6 10H18Q20 10 20 12V19Q20 21 18 21H6Q4 21 4 19V12Q4 10 6 10Z',
   unlock:'M7 10V7a5 5 0 0 1 10 0M12 14v3M6 10H18Q20 10 20 12V19Q20 21 18 21H6Q4 21 4 19V12Q4 10 6 10Z',
   settings:'m9 4 1-2h4l1 2 2 1 2-.2 2 3.4-1.3 2v3.6l1.3 2-2 3.4-2-.2-2 1-1 2h-4l-1-2-2-1-2 .2-2-3.4 1.3-2v-3.6L3 8.2l2-3.4L7 5z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0',

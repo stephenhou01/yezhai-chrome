@@ -1,0 +1,1 @@
+let signingPoint = "BHwHCPVK5Hx1UsWuCSPl8e7JLzMnVvu7NGgTi2VqifUPgNGPVma2NhiAeGA4dsvDaGhZwyIfL66tmoUnOxukwy8="

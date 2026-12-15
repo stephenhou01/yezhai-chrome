@@ -6,3 +6,11 @@
 *.key
 *.crx
 /yez-*.json
+
+node_modules/
+.next/
+.vercel/
+*.tsbuildinfo
+/web/lib/shared/
+
+/.build/

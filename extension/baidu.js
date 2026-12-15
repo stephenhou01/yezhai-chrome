@@ -5,11 +5,11 @@ const locateAPI = 'https://d.pcs.baidu.com/rest/2.0/pcs/file';
 const partSize = 4 * 1024 * 1024;
 const expired = () => new DOMException('百度网盘授权已失效，请重新授权。', 'AuthorizationError');
 
-export async function authorize(clientId, appName, redirect) {
+export async function authorize(clientId, appName, redirect, mode="token") {
   if (!/^[a-z0-9_-]{6,128}$/i.test(clientId)) throw Error('请填写百度网盘应用的 AppKey。');
   if (!/^[\p{Script=Han}a-z0-9 _-]{1,12}$/iu.test(appName)) throw Error('请填写控制台中的应用名称（1–12 字）。');
   const state = crypto.randomUUID();
-  const params = new URLSearchParams({response_type:'token', client_id:clientId, redirect_uri:redirect, scope:'basic,netdisk', state});
+  const params = new URLSearchParams({response_type:mode, client_id:clientId, redirect_uri:redirect, scope:'basic,netdisk', state});
   let result;
   try {
     result = new URL(await chrome.identity.launchWebAuthFlow({
@@ -27,7 +27,7 @@ export async function authorize(clientId, appName, redirect) {
         throw Error('Chrome 未返回有效的百度授权结果。请重新授权，留意弹窗中的错误代码。');
     }
   }
-  const data = new URLSearchParams(result.hash.slice(1));
+  const data = mode==='code'?result.searchParams:new URLSearchParams(result.hash.slice(1));
   if (result.origin + result.pathname !== redirect || (data.get('state') ?? result.searchParams.get('state')) !== state) {
     throw Error('百度网盘授权校验失败：回调地址或本次请求标识不匹配，请重新授权。');
   }
@@ -40,6 +40,11 @@ export async function authorize(clientId, appName, redirect) {
       case 'access_denied': throw Error('百度网盘授权被拒绝，未连接。');
       default: throw Error('百度未批准本次授权，请检查应用状态与授权方式。');
     }
+  }
+  if(mode==='code'){
+    const code=data.get('code');
+    if(!code)throw Error('百度未返回授权码，请检查应用配置。');
+    return {clientId,appName,code};
   }
   const token = data.get('access_token');
   const ttl = Number(data.get('expires_in'));
@@ -117,4 +122,53 @@ export async function upload(auth, {name, file}) {
 export function uploadTestFile(auth) {
   const file = new Blob([crypto.getRandomValues(new Uint8Array(1024))]);
   return upload(auth, {name:`yez-test-${crypto.randomUUID()}.bin`, file});
+}
+
+export function baiduDrive(auth) {
+  const dir='/apps/'+auth.appName;
+  return {
+    async list(prefix) {
+      const files=[];
+      for(let start=0; ;start+=1000){
+        const page=await request(auth,fileAPI,{method:'list',dir,start,limit:1000});
+        if(!Array.isArray(page.list))throw Error('百度网盘目录读取失败。');
+        for(const file of page.list){
+          if(!file.isdir && file.server_filename?.startsWith(prefix))files.push({...file,name:file.server_filename});
+        }
+        if(page.list.length<1000)return files;
+      }
+    },
+    async read(file){
+      if(!(file.size>0 && file.size<=5000000) || !/^\d+$/.test(String(file.fs_id)))throw Error('百度网盘同步文件信息无效。');
+      const data=await request(auth,'https://pan.baidu.com/rest/2.0/xpan/multimedia',
+        {method:'filemetas',fsids:'['+file.fs_id+']',dlink:1});
+      const metadata=data.list?.[0];
+      if(!metadata?.dlink || metadata.path!==dir+'/'+file.name)throw Error('无法取得下载地址，请确认百度网盘下载权限。');
+      const url=new URL(metadata.dlink);
+      if(url.origin!=='https://pan.baidu.com' || url.username || url.password)throw Error('下载地址校验失败。');
+      url.searchParams.set('access_token',auth.token);
+      const options={credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store',signal:AbortSignal.timeout(30000)};
+      let response;
+      if(typeof window==='undefined'){
+        let current=url;
+        for(let hop=0;hop<5;hop++){
+          response=await fetch(current,{...options,redirect:'manual',headers:{'User-Agent':'pan.baidu.com'}});
+          if(response.status<300||response.status>=400)break;
+          const target=new URL(response.headers.get('location'),current);
+          if(target.protocol!=='https:'||target.username||target.password||target.port||
+            !/^(?:pan\.baidu\.com|[a-z0-9.-]+\.(?:baidupcs\.com|pcs\.baidu\.com))$/i.test(target.hostname))
+            throw Error('下载跳转地址无效。');
+          current=target;
+        }
+      }else response=await fetch(url,options);
+      if(!response.ok || Number(response.headers.get('content-length'))>5000000)throw Error('百度网盘下载失败，请检查下载权限。');
+      const buffer=await response.arrayBuffer();
+      if(buffer.byteLength!==file.size || (file.md5 && md5(new Uint8Array(buffer))!==file.md5))throw Error('百度网盘文件校验失败。');
+      return JSON.parse(new TextDecoder().decode(buffer));
+    },
+    async write(name,data){
+      const file=new Blob([JSON.stringify(data)],{type:'application/json'});
+      if(await upload(auth,{file,name})!==name)throw Error('网盘返回了不同的文件名，稍后重试。');
+    }
+  };
 }

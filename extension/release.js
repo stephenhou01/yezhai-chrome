@@ -1,0 +1,35 @@
+import {publicKey,channel} from './release-key.js';
+export const extensionId='eafjanbmbhkipihmlkfifdaackbjbapc';
+export const endpoint='https://yezhai-chrome.vercel.app/api/updates';
+export const host='app.yezhai.updater';
+export function rank(v){
+  if(typeof v!=='string'||!/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){2}$/.test(v))return 0;
+  const parts=v.split('.').map(Number);
+  return parts.some(n=>n>65535)?0:parts.reduce((a,b)=>a*65536+b,0);
+}
+function bytes(s){return Uint8Array.from(atob(s),c=>c.charCodeAt(0))}
+const encode=s=>new TextEncoder().encode(s);
+export async function verifyHeader({header,signature}){
+  const key=await crypto.subtle.importKey('spki',bytes(publicKey),{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+  if(typeof header!=='string'||header.length>2048||typeof signature!=='string'||signature.length!==88||
+      !await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},key,bytes(signature),encode(header)))
+    throw Error('更新签名校验失败');
+  const data=JSON.parse(header);
+  if(!rank(data.version)||data.protocol!==1||data.id!==extensionId||typeof data.notes!=='string'||data.notes.length>240)throw Error('发布信息无效');
+  return data;
+}
+export async function releaseRequest(query='',options={}){
+  const response=await fetch(endpoint+query,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+    signal:AbortSignal.timeout(25000),...options,headers:{'X-Yezhai-Channel':channel,...options.headers}});
+  if(!response.ok)throw Error(response.status===409?'版本已变更，请重新检查更新':'更新服务暂不可用');
+  return await response.json();
+}
+export async function fetchPart(envelope,part){
+  const data=await verifyHeader(envelope);
+  const result=await releaseRequest('?part='+part+'&version='+data.version);
+  const zip=part==='zip';
+  const buffer=zip?bytes(result.zip):encode(result.files);
+  const digest=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',buffer)),x=>x.toString(16).padStart(2,'0')).join('');
+  if(digest!==(zip?data.zipDigest:data.digest))throw Error('安装包校验失败');
+  return zip?buffer:result.files;
+}

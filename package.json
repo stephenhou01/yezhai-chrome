@@ -1,0 +1,11 @@
+{
+  "name":"yezhai-extension",
+  "private":true,
+  "type":"module",
+  "scripts":{
+    "build:mac":"mkdir -p .build && swiftc -O updater/ReleaseKey.swift updater/main.swift -o .build/yezhai-update",
+    "pack:local":"node scripts/publish.mjs --pack",
+    "test":"node --test test/*.test.mjs",
+    "release":"node scripts/publish.mjs"
+  }
+}

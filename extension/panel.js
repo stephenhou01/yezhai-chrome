@@ -1,71 +1,74 @@
-import { $, all, decorate, handle, toast, warn } from './ui.js';
-import { unlock, getHeader } from './vault.js';
-import { defaults, testProvider } from './ai.js';
+import { $, all, handle, toast, warn } from './ui.js';
+import {setupHosted} from './hosted.js';
+import { store as vault, guest, session, setupAccount } from './account.js';
+import { testProvider, efforts, listModels, modelPrefs, validModel } from './ai.js';
+import {presets} from './usage.js';
+import {request} from './cloud.js';
 import { setupBackup } from './backup.js';
 import { reloadClips, setupLibrary } from './library.js';
-import { setupChat, attachQuote, refreshModel } from './chat.js';
+import { setupChat, attachQuote, refreshModel, useCommand } from './chat.js';
+import {setupCommands} from './command-ui.js';
+import {setupNotes,refreshNotes} from './notes.js';
+import {prepareSync} from './destinations.js';
 
-let vault, config = { ...defaults };
-let onUnlock;
-
-async function access(callback) {
-  if (vault) return callback();
-  const exists = Boolean(await getHeader());
-  onUnlock = callback;
-  $('unlockForm').reset();
-  $('gateError').textContent = '';
-  $('repeatLabel').hidden = exists;
-  $('gateTitle').textContent = exists ? '解锁页摘' : '创建加密收藏库';
-  $('gateText').textContent = exists ? '输入主密码解锁本机密钥和收藏。关闭侧栏后需要重新解锁。' : '设置至少 10 位的独立主密码。换设备同步或恢复备份时要使用相同的密码，请妥善保管，丢失后无法找回。';
-  $('unlockButton').textContent = exists ? '解锁' : '创建并解锁';
-  $('gate').showModal();
-}
-$('gate').onclose = () => { $('unlockForm').reset(); onUnlock = null; };
-$('unlockForm').onsubmit = async event => {
-  event.preventDefault();
-  const create = !$('repeatLabel').hidden;
-  const password = $('password').value;
-  if (create && password !== $('repeat').value) {
-    $('gateError').textContent = '两次输入的主密码不一致。';
-    return;
-  }
-  $('unlockButton').disabled = true;
-  try {
-    const local = await unlock(password, create);
-    const preferences = await local.read('settings');
-    const dropbox = await local.read('dropbox');
-    const baidu = await local.read('baidu');
-    if (!$('gate').open) return;
-    vault = local;
-    Object.assign(config, preferences);
-    decorate($('lock'),'unlock','锁定并清空当前对话');
-    $('setup').textContent = '配置 AI 服务与同步';
-    $('setup').hidden = Boolean((config.allowed && config.bailianKey) || config.openaiKey);
-    refreshModel();
-    setupLibrary(vault,dropbox);
-    setupBackup(vault,baidu);
-    const next = onUnlock;
-    $('gate').close();
-    await next?.();
-  } catch (e) {
-    if ($('gate').open) $('gateError').textContent = e.message;
-    else handle(e);
-  } finally { $('unlockButton').disabled = false; }
-};
-$('lock').onclick = () => {
-  if (!vault) return access(() => toast('已解锁')).catch(handle);
-  for (const input of all('input, textarea')) input.value = '';
-  location.reload();
-};
+const {config,drives}=await setupHosted({session,store:vault,guest});
+const configured=()=>Boolean((config.allowed && (config.bailianKey||config.hosted.bailian)) || config.openaiKey || config.hosted.openai);
+const access=async callback=>callback();
 
 const fields = ['policy','openaiModel','bailianModel','openaiKey','bailianKey'];
 function formValues() {
-  const values = {allowed:$('allowed').checked};
+  const values = {allowed:$('allowed').checked,maxOutputTokens:$('maxOutputTokens').valueAsNumber,
+    reasoningEffort:$('reasoningEffort').value,syncPrefs:!!session && $('syncPrefs').checked};
   for (const id of fields) values[id] = $(id).value.trim();
   return values;
 }
 
 const probes = {};
+const effortLabels={auto:'模型默认',none:'关闭',low:'低',medium:'中',high:'高',xhigh:'很高',max:'最高'};
+function updateEfforts(wanted=$('reasoningEffort').value){
+  const choices=efforts($('openaiModel').value.trim());
+  $('reasoningEffort').replaceChildren(...choices.map(id=>new Option(effortLabels[id],id)));
+  $('reasoningEffort').value=choices.includes(wanted)?wanted:'auto';
+  $('reasoningEffort').disabled=choices.length===1;
+}
+function showModels(models=presets){
+  const model=$('openaiModel').value.trim();
+  const choice=$('modelChoice');
+  choice.replaceChildren(...models.map(name=>new Option(name,name)),new Option('自定义模型…',''));
+  choice.value=models.includes(model)?model:'';
+  $('openaiModel').hidden=!!choice.value;
+}
+$('modelChoice').onchange=()=>{
+  const selected=$('modelChoice').value;
+  $('openaiModel').hidden=!!selected;
+  if(selected)$('openaiModel').value=selected;
+  else { $('openaiModel').focus();$('openaiModel').select(); }
+  $('openaiModel').dispatchEvent(new Event('input'));
+};
+$('openaiModel').addEventListener('input',()=>updateEfforts());
+let listRequest=0;
+function resetModels(){
+  listRequest++;
+  $('fetchModels').disabled=false;
+  showModels();
+  $('modelResult').textContent='可选择常用模型、手填 ID 或获取当前密钥的模型列表。';
+}
+$('openaiKey').addEventListener('input',resetModels);
+$('fetchModels').onclick=async()=>{
+  const seq=++listRequest;
+  $('fetchModels').disabled=true;
+  $('modelResult').textContent='正在读取模型…';
+  try{
+    const models=await listModels({...formValues(),hosted:config.hosted});
+    if(seq!==listRequest)return;
+    if(!models?.length)throw Error('没有可用模型，请检查权限或手填 ID。');
+    showModels(models);
+    $('modelResult').textContent='读到 '+models.length+' 个模型，请选择支持 Responses 的文本模型。';
+  }catch(e){
+    if(seq===listRequest)$('modelResult').textContent=e instanceof TypeError?'读取失败，可手填模型 ID。':e.message;
+  }finally{if(seq===listRequest)$('fetchModels').disabled=false}
+};
+document.addEventListener('prefs-saved',e=>{config.prefVersion=e.detail;config.prefsPending=false});
 function providerState(provider) {
   const values = formValues();
   const key = values[provider + 'Key'];
@@ -74,13 +77,13 @@ function providerState(provider) {
   const plan = provider === 'bailian';
   let reason = '';
   if (values.policy !== 'prefer' && values.policy !== provider) reason = '当前偏好已停用';
-  else if (!key) reason = '未配置密钥';
+  else if (!key && !config.hosted[provider]) reason = '未配置密钥';
   else if (plan && !values.allowed) reason = '待确认套餐适用范围';
   else if (!values[provider + 'Model']) reason = '未填写模型';
   button.disabled = Boolean(reason || probes[provider]?.pending);
   status.dataset.state = probes[provider]?.state || '';
   const saved = key === config[provider + 'Key'] && values[provider + 'Model'] === config[provider + 'Model'];
-  status.textContent = reason || probes[provider]?.text || (saved ? '本机已保存 · 未测试' : '已填写 · 未测试');
+  status.textContent = reason || probes[provider]?.text || (!key && config.hosted[provider]?'云端托管':saved ? '本机已保存 · 未测试' : '已填写 · 未测试');
 }
 for (const provider of ['bailian','openai']) {
   const inputs = ['policy',provider + 'Key',provider + 'Model'];
@@ -93,7 +96,7 @@ for (const provider of ['bailian','openai']) {
     const probe = probes[provider] = {pending:true,text:'正在测试…'};
     providerState(provider);
     try {
-      probe.text = await testProvider(provider, formValues());
+      probe.text = await testProvider(provider, {...formValues(),hosted:config.hosted});
       probe.state = 'ok';
     } catch (e) {
       probe.text = e.name === 'TimeoutError' ? '测试超时，请重试' : e instanceof TypeError || e instanceof SyntaxError ? '连接失败，请检查网络或接口' : e.message;
@@ -106,6 +109,11 @@ for (const provider of ['bailian','openai']) {
 }
 function configure() {
   for (const id of fields) $(id).value = config[id] || '';
+  resetModels();
+  updateEfforts(config.reasoningEffort);
+  $('maxOutputTokens').value=config.maxOutputTokens;
+  $('prefsChoice').hidden=!session;
+  $('syncPrefs').checked=!!config.syncPrefs;
   $('allowed').checked = Boolean(config.allowed);
   providerState('bailian');
   providerState('openai');
@@ -126,6 +134,7 @@ function show(view) {
     else button.removeAttribute('aria-current');
   }
   if (view === 'library') reloadClips().catch(handle);
+  if (view === 'notes') refreshNotes().catch(handle);
   if (view === 'settings') configure();
   else $('configure').reset();
 }
@@ -145,27 +154,61 @@ for (const tab of tabs) tab.onclick = () => {
 $('configure').onsubmit = async event => {
   event.preventDefault();
   const values = formValues();
-  if ((values.bailianKey || values.allowed) && !/^sk-sp-[\w-]+$/.test(values.bailianKey)) return warn('请填写 sk-sp- 开头的 Token Plan 专属密钥。');
+  if ((values.bailianKey || (values.allowed && !config.hosted.bailian)) && !/^sk-sp-[\w-]+$/.test(values.bailianKey)) return warn('请填写 sk-sp- 开头的 Token Plan 专属密钥。');
   if (values.openaiKey && (!/^sk-[\w-]+$/.test(values.openaiKey) || values.openaiKey.startsWith('sk-sp-'))) return warn('请使用正确的 OpenAI 密钥，不要填入百炼密钥。');
   if (!values.openaiModel || !values.bailianModel) return warn('请填写模型名称。');
+  if(!validModel(values.openaiModel))return warn('请填写有效的 OpenAI 模型 ID。');
+  $('saveAI').disabled=true;
   try {
+    const prefs=modelPrefs(values);
+    values.prefVersion=config.prefVersion;
+    values.prefsPending=values.syncPrefs;
     await vault.write('settings',values);
     Object.assign(config,values);
-    $('setup').hidden = Boolean((config.allowed && config.bailianKey) || config.openaiKey);
+    $('setup').hidden = configured();
     refreshModel();
+    if(values.syncPrefs){
+      try{
+        const result=await request(session.token,'config',{prefs,version:values.prefVersion});
+        if(!result.version)throw Error('服务器未确认版本。');
+        values.prefVersion=result.version;
+        values.prefsPending=false;
+        await vault.write('settings',values);
+        Object.assign(config,values);
+        document.dispatchEvent(new CustomEvent('prefs-saved',{detail:result.version}));
+      }catch(e){
+        warn('本机已保存，云端同步未确认。'+(e instanceof TypeError?'请检查网络。':e.message)+' 可在账号页备份或取回设置。');
+        return;
+      }
+    }
     show('chat');
-    toast('设置已加密保存在本机');
-  } catch (e) { handle(e); }
+    toast(values.syncPrefs?'设置已保存并同步':'设置已保存在本机');
+  } catch (e) { handle(e); } finally { $('saveAI').disabled=false; }
 };
 
-setupChat({config, access, isOpen:() => Boolean(vault), openSettings:() => { show('settings'); $('aiTab').click(); }});
-if (await getHeader()) {
-  $('setup').textContent = '解锁密钥与收藏';
-  $('setup').onclick = () => access(() => {
-    if (!$('setup').hidden) show('settings');
-    else toast('已解锁');
-  }).catch(handle);
+setupChat({config, access, openSettings:() => { show('settings'); $('aiTab').click(); }});
+$('setup').hidden=configured();
+$('setup').onclick=()=>{show('settings');$('aiTab').click()};
+$('accountButton').onclick=()=>{show('settings');$('accountTab').click()};
+await prepareSync(vault,session,guest,drives);
+await setupCommands(id=>useCommand(id).catch(handle));
+setupLibrary(vault,drives.dropbox);
+setupBackup(vault,drives.baidu);
+await setupAccount();
+await setupNotes();
+if(session){
+  const key='hostReturn:'+session.id;
+  const source=sessionStorage.getItem(key);
+  if(source){
+    sessionStorage.removeItem(key);
+    $('hostSource').value=source;
+    $('hostSource').dispatchEvent(new Event('change'));
+    $('accountButton').click();
+    $('hostControls').scrollIntoView({block:'start'});
+    toast('托管状态已更新');
+  }
 }
+refreshModel();
 const { id } = await chrome.windows.getCurrent();
 const key = `quote:${id}`;
 let lastQuote = 0;

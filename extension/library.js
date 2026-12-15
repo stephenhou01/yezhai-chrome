@@ -1,6 +1,6 @@
 import { $, action, element, handle, toast, warn, copy, decorate } from './ui.js';
-import { authorize, dropbox, sync, DropboxError } from './dropbox.js';
-import { allRows } from './vault.js';
+import { authorize, dropbox, readLegacyDropbox, DropboxError } from './dropbox.js';
+import {syncSelected,enabled,connection,syncStatus} from './destinations.js';
 
 let vault, auth, remote, clips = [], running = false, repeat = false, state = '';
 let controller = new AbortController();
@@ -9,7 +9,7 @@ let testing = false, expired = false, testResult, linkAction = '';
 export function setupLibrary(local, link) {
   vault = local;
   auth = link;
-  if (auth) remote = dropbox(auth);
+  if (auth) remote = auth.hosted ? async()=>auth.hosted : dropbox(auth);
   $('redirect').value = chrome.identity.getRedirectURL();
   $('clientId').value = auth?.clientId ?? '';
   $('dropboxGuide').open = !auth;
@@ -22,12 +22,14 @@ function updateState() {
   const busy = Boolean(linkAction);
   const connecting = linkAction === 'connect';
   $('sync').disabled = running || busy;
-  $('sync').textContent = connecting ? '授权中…' : expired ? '重新授权' : connected ? '立即同步' : '连接 Dropbox';
+  $('sync').textContent = '立即同步';
   decorate($('sync'),'sync');
   $('connect').hidden = connected && !expired;
   $('connect').disabled = busy || running;
-  $('connect').textContent = connecting ? '授权中…' : expired ? '重新授权并同步' : '授权并同步';
+  $('connect').textContent = connecting ? '授权中…' : expired ? '重新授权' : enabled('clip','dropbox')?'授权并同步收藏':'授权 Dropbox';
   $('clientId').disabled = connected || busy;
+  $('oldDropbox').closest('details').hidden = !connected || expired || !!auth?.hosted;
+  $('oldDropbox').hidden = !connected || expired || !!auth?.hosted;
   $('disconnect').hidden = !connected;
   $('disconnect').disabled = busy;
   $('dropboxTest').disabled = !connected || expired || running || testing || busy;
@@ -35,11 +37,14 @@ function updateState() {
   if (busy) status.textContent = connecting ? '授权中…' : '断开中…';
   else if (!connected) status.textContent = '未授权';
   else if (expired) status.textContent = '授权已失效';
-  else status.textContent = testing ? '正在检查目录…' : testResult?.text || '已授权';
+  else status.textContent = testing ? '正在检查目录…' : testResult?.text || (auth.hosted?'云端托管':'已授权');
   status.dataset.state = busy || !connected || testing ? '' : expired || testResult?.failed ? 'error' : 'ok';
   const progress = connecting ? '正在等待 Dropbox 返回授权结果…' : busy ? '正在断开 Dropbox…' : '';
-  $('cloudStatus').textContent = progress || (connected ? state : '仅本机保存，尚未连接 Dropbox。');
-  $('status').textContent = `${clips.length} 条 · ` + (progress || (connected ? state : '本机加密保存 · 未连接 Dropbox'));
+  $('cloudStatus').textContent = progress || (connected ? state : '尚未连接 Dropbox。');
+  connection('dropbox',connected&&!expired?auth.account:null);
+  const targets=['cloud','dropbox','baidu'].filter(p=>enabled('clip',p)&&(p!=='dropbox'||connected)).map(p=>({cloud:'页摘云',dropbox:'Dropbox',baidu:'百度网盘'})[p]);
+  $('status').textContent = clips.length+' 条 · '+(targets.join(' · ')||'仅本机');
+  syncStatus('dropbox',connected?state:'',state.includes('失败')||expired);
 }
 
 export async function reloadClips() {
@@ -48,8 +53,13 @@ export async function reloadClips() {
   if (!$('library').hidden) render();
 }
 
-export async function startSync() {
-  if (!auth || expired || linkAction) return;
+export function startSync() {
+  document.dispatchEvent(new Event('cloud-sync'));
+  document.dispatchEvent(new Event('drive-sync'));
+}
+document.addEventListener('drive-sync',syncDropbox);
+async function syncDropbox() {
+  if (!auth || expired || linkAction || (!enabled('clip','dropbox')&&!enabled('note','dropbox'))) {state='';updateState();return}
   if (running) { repeat = true; return; }
   running = true;
   state = '正在同步 Dropbox…';
@@ -58,13 +68,13 @@ export async function startSync() {
   try {
     if (!navigator.onLine) throw Error('已离线，联网后重试');
     await navigator.locks.request('yez-sync', { signal }, async () => {
-      const current = await vault.read('dropbox');
+      const current = auth.hosted?auth:await vault.read('dropbox');
       if (current?.refresh !== auth?.refresh) throw Error('连接已变更，请重新打开侧栏。');
       const cloud = await remote(signal);
-      await sync(vault, cloud, current.account);
+      if(await syncSelected('dropbox',cloud,current.account,enabled('clip','dropbox')))
+        document.dispatchEvent(new Event('cloud-sync'));
     });
-    const pending = (await allRows()).filter(row => !row.rev).length;
-    state = pending ? `${pending} 条待同步` : 'Dropbox 已同步 · ' + new Date().toLocaleTimeString('zh-CN');
+    state = 'Dropbox 已同步 · ' + new Date().toLocaleTimeString('zh-CN');
   } catch (e) {
     if (signal.aborted) return;
     if (e.name === 'AuthorizationError') expired = true;
@@ -73,17 +83,16 @@ export async function startSync() {
   } finally {
     running = false;
     await reloadClips().catch(handle);
-    if (repeat) { repeat = false; startSync(); }
+    if (repeat) { repeat = false; syncDropbox(); }
   }
 }
 
-window.addEventListener('online', startSync);
-setInterval(() => { if (auth && !running) startSync(); }, 300000);
+window.addEventListener('online', syncDropbox);
+setInterval(() => { if (auth && !running) syncDropbox(); }, 300000);
 $('sync').onclick = () => {
-  if (expired) return connectDropbox();
-  if (auth) return startSync();
-  document.querySelector('header [data-view="settings"]').click();
-  $('cloudTab').click();
+  if(!enabled('clip','cloud')&&!enabled('clip','baidu')&&!(auth&&enabled('clip','dropbox')))return $('librarySettings').click();
+  startSync();
+  toast('已请求同步，进度见同步设置');
 };
 $('dropboxTest').onclick = async () => {
   const { signal } = controller;
@@ -137,12 +146,13 @@ $('disconnect').onclick = async () => {
   controller.abort();
   controller = new AbortController();
   try {
-    await vault.write('dropbox', null);
+    if(auth.hosted)await vault.put('paused:'+auth.revision,true);
+    else await vault.write('dropbox', null);
     auth = remote = testResult = null;
     expired = false;
     state = '';
     $('dropboxGuide').open = true;
-    toast('已断开，不影响已有文件。授权可在 Dropbox 中撤销。');
+    toast('已在本机断开，托管凭证需在账号中移除。');
   } catch (e) { handle(e); }
   finally { linkAction = ''; updateState(); }
 };
@@ -185,7 +195,7 @@ function render() {
     details.append(action('复制','copy',() => copy(item.answer)), remove);
     list.append(details);
   }
-  if (!list.childElementCount) list.append(element('p',search ? '没有找到相关收藏' : '点击回答下方的「收藏」，在这里加密保存。'));
+  if (!list.childElementCount) list.append(element('p',search ? '没有找到相关收藏' : '点击回答下方的「收藏」，在这里查看。'));
   $('results').replaceChildren(list);
 }
 $('search').oninput = render;
@@ -193,8 +203,21 @@ $('search').oninput = render;
 export async function saveClip(clip) {
   const id = crypto.randomUUID();
   await vault.save(id, clip);
-  toast(auth ? '已加密收藏，等待 Dropbox 同步' : '已加密收藏在本机');
+  toast('已收藏在本机');
   await reloadClips();
   startSync();
   return id;
 }
+
+$('oldDropbox').onclick=async()=>{
+  const password=$('oldDropboxPassword').value;
+  if(!password)return warn('请输入旧主密码。');
+  $('oldDropboxPassword').value='';
+  try {
+    const items=await readLegacyDropbox(await remote(controller.signal),password);
+    if(!confirm('合并旧版 Dropbox 的 '+items.length+' 条收藏和删除记录？已开启的同步服务将收到这些变化。'))return;
+    await vault.merge(items);
+    await reloadClips();
+    startSync();
+  }catch{warn('导入失败，请检查旧主密码、网盘文件及连接。')}
+};

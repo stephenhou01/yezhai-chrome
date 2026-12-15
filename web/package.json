@@ -1,0 +1,28 @@
+{
+  "name": "web",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "build": "next build --webpack",
+    "dev": "next dev",
+    "start": "next start",
+    "pretest": "node providers.mjs",
+    "prebuild": "node providers.mjs",
+    "predev": "node providers.mjs"
+  },
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@neon/auth": "^0.8.2",
+    "@neondatabase/serverless": "^1.2.2",
+    "next": "^16.5.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
+    "fake-indexeddb": "^6.2.9",
+    "playwright": "^1.59.1"
+  }
+}
