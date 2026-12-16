@@ -1,3 +1,4 @@
+import {testSQL} from './sql.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID,createHash} from 'node:crypto';
@@ -26,7 +27,7 @@ test('two computers use four sealed integrations, isolated from other accounts a
     CREATE TABLE neon_auth."user"(id uuid PRIMARY KEY,email text,"emailVerified" boolean,banned boolean);
     CREATE TABLE neon_auth.session(id uuid PRIMARY KEY,"userId" uuid,"expiresAt" timestamptz);`);
   await db.exec(await readFile(new URL('../schema.sql',import.meta.url),'utf8'));
-  const sql=(strings,...values)=>db.query(strings.reduce((s,v,i)=>s+(i?'$'+i:'')+v,''),values).then(r=>r.rows);
+  const sql=testSQL(db);
   const alice=randomUUID(),bob=randomUUID();
   async function device(owner){
     const sid=randomUUID(),token=randomBytes(32).toString('base64url');

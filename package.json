@@ -6,6 +6,7 @@
     "build:mac":"mkdir -p .build && swiftc -O updater/ReleaseKey.swift updater/main.swift -o .build/yezhai-update",
     "pack:local":"node scripts/publish.mjs --pack",
     "test":"node --test test/*.test.mjs",
-    "release":"node scripts/publish.mjs"
+    "release":"node scripts/publish.mjs",
+    "release:packed":"node scripts/publish.mjs --packed"
   }
 }

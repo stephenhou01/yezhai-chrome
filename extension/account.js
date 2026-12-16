@@ -1,10 +1,11 @@
-import {$,toast,handle} from './ui.js';
+import {setupNeonBackup} from './neon-backup.js';
+import {$,toast,handle,copy} from './ui.js';
 import {login,request,origin,syncCloud} from './cloud.js';
 import {openStore,pending} from './store.js';
 import {unlock,getHeader} from './vault.js';
-import {reloadClips,startSync} from './library.js';
+import {reloadClips} from './library.js';
 import {modelPrefs} from './ai.js';
-import {connection,notes,triggerNotes} from './destinations.js';
+import {connection,notes,recordSync,reportCloud} from './destinations.js';
 
 const channel=new BroadcastChannel('yezhai-session');
 channel.onmessage=()=>location.reload();
@@ -23,10 +24,7 @@ export async function setupAccount() {
   const avatar=$('accountButton');
   avatar.title=session?'已登录 · '+session.email:'游客 · 登录与同步';
   avatar.setAttribute('aria-label',avatar.title);
-  if(session){
-    avatar.classList.add('signed');
-    avatar.textContent=session.email.charAt(0).toUpperCase();
-  }
+  avatar.classList.toggle('signed',!!session);
   $('accountName').textContent=session?.email||'游客模式';
   $('signIn').hidden=!!session;
   $('signedIn').hidden=!session;
@@ -57,15 +55,44 @@ export async function setupAccount() {
     finally{$('signIn').disabled=false}
   };
   if(!session)return;
-  let enabled=!!await store.get('cloudEnabled'),stats,busy=false,again=false;
+  $('manageTeam').href=origin+'/#team';
+  $('manageTeam').hidden=false;
+  $('inviteCreate').onclick=async()=>{
+    const shares=Object.fromEntries(['bailian','openai','baidu','dropbox'].map(k=>[k,$('share-'+k).checked]));
+    $('inviteCreate').disabled=true;
+    $('inviteStatus').textContent='';
+    $('inviteResult').hidden=true;
+    try{
+      const {token}=await api('invite',{days:7,uses:1,shares});
+      if(!/^[\w-]{43}$/.test(token))throw Error('未收到有效邀请链接。');
+      $('inviteUrl').value=origin+'/#invite='+token;
+      const labels=[];
+      for(const key of Object.keys(shares)){
+        const box=$('share-'+key);
+        if(shares[key])labels.push(box.parentElement.textContent.trim());
+        box.checked=false;
+      }
+      $('inviteScopes').textContent='已授权 · '+(labels.join('、')||'仅 Neon 空间');
+      $('inviteResult').hidden=false;
+    }catch(e){$('inviteStatus').textContent=e instanceof TypeError?'无法连接邀请服务，请稍后重试。':e.message}
+    finally{$('inviteCreate').disabled=false}
+  };
+  $('inviteUrl').onfocus=e=>e.target.select();
+  $('inviteCopy').onclick=()=>copy($('inviteUrl').value,$('inviteCopy'));
+  $('invitation').onchange=()=>{$('inviteResult').hidden=true};
+  setupNeonBackup({store,notes,api,changed:async()=>{
+    document.dispatchEvent(new Event('notes-changed'));
+    await reloadClips();
+    if(stats){stats.local=(await store.clips()).length;render()}
+  }});
+  let enabled=!!await store.get('cloudEnabled'),stats,busy=false;
   const status=$('accountStatus');
   document.addEventListener('prefs-saved',e=>{
     if(stats){stats.config={version:e.detail};render()}
   });
   function render(){
     connection('cloud',session.id,enabled);
-    $('toggleCloud').textContent=enabled?'暂停收藏同步':'合并并开启收藏同步';
-    $('syncNow').hidden=!enabled;
+    $('toggleCloud').hidden=true;
     $('fetchCloud').hidden=enabled;
     $('getPrefs').disabled=!stats?.config;
     $('accountCount').textContent=stats?`云端 ${stats.count} 条 · 本机 ${stats.local} 条 · 游客 ${stats.guest} 条`:'';
@@ -75,64 +102,68 @@ export async function setupAccount() {
   async function refresh(){
     const data=await api('status');
     if(data.id!==session.id)throw Error('账号不匹配，请重新登录。');
+    $('invitation').hidden=data.role!=='owner';
+    if(data.role==='member')$('manageTeam').textContent='查看共享额度与用量 ↗';
     stats={...data,local:(await store.clips()).length,guest:(await guest.clips()).length};
     render();
   }
-  async function run(fn) {
+  async function run(fn,refreshStats=true) {
     if(busy)return;
     busy=true;
     $('syncControls').disabled=true;
     status.textContent='正在连接页摘云…';
     try {
       const message=await fn();
-      await refresh();
+      if(refreshStats||!stats)await refresh();
       status.textContent=message;
+      return true;
     } catch(e) {
       status.textContent=describe(e);
       if(e.name==='AuthorizationError'){
         enabled=false;
-        await store.put('cloudEnabled',false);
+        if((await guest.read('session'))?.token===session.token)await store.put('cloudEnabled',false);
         $('reauth').hidden=false;
         render();
       }
     } finally {
       busy=false;
       $('syncControls').disabled=false;
-      if(again){again=false;automatic()}
     }
   }
   async function synchronize(push) {
-    await navigator.locks.request('yez-cloud-'+store.owner,async()=>{
+    const changed=await navigator.locks.request('yez-cloud-'+store.owner,async()=>{
       if((await guest.read('session'))?.token!==session.token)throw Error('登录已变更。');
-      if(push && !await store.get('cloudEnabled'))return;
-      await syncCloud(store,api,push);
+      if(push && !await store.get('cloudEnabled'))throw Error('同步已暂停。');
+      const changed=await syncCloud(store,api,push);
+      if(push)await recordSync(store);
+      return changed;
     });
-    await reloadClips();
-    document.dispatchEvent(new Event('drive-sync'));
+    if(changed){
+      await reloadClips();
+      if(push&&stats)await refresh();
+    }
     return (push?'已同步':'已取回')+' · '+new Date().toLocaleTimeString('zh-CN');
   }
-  function automatic(){
-    if(!enabled)return;
-    if(busy){again=true;return}
-    run(()=>synchronize(true));
+  function syncAccount(){
+    if(!enabled||busy)return false;
+    return run(async()=>{
+      reportCloud('clip','busy');
+      try{
+        const result=await synchronize(true);
+        reportCloud('clip','ok');
+        return result;
+      }catch(error){reportCloud('clip','failed');throw error}
+    },false);
   }
   $('reauth').onclick=$('signIn').onclick;
   $('fetchCloud').onclick=()=>run(()=>synchronize(false));
-  $('syncNow').onclick=automatic;
-  $('toggleCloud').onclick=()=>run(async()=>{
-    if(!enabled && !confirm('将本账号收藏、引用、链接和删除记录以明文与页摘云双向合并，继续吗？'))return '已取消。';
-    enabled=!enabled;
-    await store.put('cloudEnabled',enabled);
-    render();
-    return enabled?synchronize(true):'已暂停，云端副本保留。';
-  });
   $('importGuest').onclick=async()=>{
     const items=await guest.clips();
     if(!items.length)return toast('游客库暂无收藏。');
     if(!confirm(`复制 ${items.length} 条游客收藏到 ${session.email}？已开启的同步服务也会收到这些收藏。游客库保持不变。`))return;
     try {
       await store.merge(items);
-      await reloadClips();startSync();
+      await reloadClips();
       if(stats){stats.local=(await store.clips()).length;render()}
       toast('游客收藏已合并。');
     }catch(e){handle(e)}
@@ -142,12 +173,11 @@ export async function setupAccount() {
     try{
       const existing=new Set((await notes.rows()).map(n=>n.id));
       const items=(await local.clips()).filter(n=>!existing.has(n.id));
-      if(!items.length)return toast('没有可新增的游客便签');
-      if(!confirm('复制 '+items.length+' 条游客便签到 '+session.email+'？已开启的同步位置也会收到这些便签。'))return;
+      if(!items.length)return toast('没有可新增的游客笔记');
+      if(!confirm('复制 '+items.length+' 条游客笔记到 '+session.email+'？已开启的同步位置也会收到这些笔记。'))return;
       await notes.merge(items);
       document.dispatchEvent(new Event('notes-changed'));
-      triggerNotes();
-      toast('已复制游客便签，原件保留');
+      toast('已复制游客笔记，原件保留');
     }catch(e){handle(e)}finally{local.close()}
   };
   $('savePrefs').onclick=()=>run(async()=>{
@@ -167,17 +197,24 @@ export async function setupAccount() {
     location.reload();
   });
   $('signOut').onclick=async()=>{
-    const dirty=pending(await store.rows(),(await store.get('cloudProgress'))?.marks).length;
+    const dirty=pending(await store.rows(),(await store.get('cloudProgress'))?.marks).length+
+      pending(await notes.rows(),(await notes.get('cloudProgress'))?.marks).length;
     if(!confirm(`退出并切回游客库？${dirty?'有 '+dirty+' 条本地变更未上传。':''}本机账号数据保留，下次登录同一账号可继续使用。`))return;
     await store.put('cloudEnabled',false);
     await store.put('grant-cloud',null);
     try{await api('logout')}catch{alert('云端会话未确认撤销，请联网后到账号中心撤销设备。')}
     await change(null);
   };
-  document.addEventListener('cloud-sync',automatic);
-  window.addEventListener('online',automatic);
-  setInterval(automatic,300000);
   render();
-  if(enabled)automatic();
-  else run(async()=>'页摘云收藏同步未开启。');
+  const last=await store.get('lastSync');
+  if(last){
+    const message='上次同步 · '+new Date(last).toLocaleTimeString('zh-CN');
+    status.textContent=message;
+    $('cloudReport').textContent=message;
+  }
+  function refreshAccount(){
+    const previous=status.textContent;
+    return run(async()=>previous);
+  }
+  return {syncAccount,refresh:refreshAccount};
 }

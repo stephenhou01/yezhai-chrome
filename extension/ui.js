@@ -8,6 +8,10 @@ export function element(tag, text, cls) {
 }
 
 const paths = {
+  bell:'M18 9a6 6 0 0 0-12 0c0 4-1 6-3 8h18c-2-2-3-4-3-8M10 20a2.2 2.2 0 0 0 4 0M12 2v1',
+  folder:'M3 5h7l2 3h9v11H3z', more:'M5 12h.2m6.7 0h.2m6.7 0h.2',
+  list:'M4 5h1m4 0h11M4 12h1m4 0h11M4 19h1m4 0h11',
+  gallery:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   sidebar:'M3 4h18v16H3ZM10 4v16M6 8h1M6 12h1',
   write:'M12 4H4v16h16v-8M10 14l1-4 9-9 3 3-9 9z',
   pin:'M8 3h8M9 3v7l-4 5h14l-4-5V3M12 15v7',

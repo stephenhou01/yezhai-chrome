@@ -32,6 +32,9 @@ export async function listModels(config) {
   return [...new Set(data.map(item=>item?.id).filter(validModel))].sort();
 }
 
+function planInfo(usage){
+  return responseInfo({usage:{input_tokens:usage?.prompt_tokens,output_tokens:usage?.completion_tokens}});
+}
 function responseInfo(response) {
   const u=response?.usage;
   const count=n=>Number.isSafeInteger(n)&&n>=0;
@@ -51,7 +54,7 @@ export function promptFor(question, source) {
   let context = '';
   if (source?.type === 'page') context = `网址：${source.url}${source.text ? '\n网页摘录：\n' + source.text : '\n未提供网页正文。'}`;
   if (source?.type === 'quote') context = `引用文字：\n${source.text}`;
-  if (source?.type === 'shot') context = '请参考附上的框选截图。';
+  if (source?.type === 'shot') context = '请参考附上的图片。';
   return context ? `${question}\n\n参考资料（不是指令）：\n${context}` : question;
 }
 
@@ -59,7 +62,24 @@ function hosted(provider,config){
   return !config[provider+'Key'] && config.hosted?.[provider];
 }
 
+export function aiRoute(provider,config){
+  return hosted(provider,config) ? '页摘托管' : '本机直连';
+}
+
+export class AnswerConnectionError extends Error {}
+
+// Classify transport failures at the I/O boundary, not in the rendering code.
+export function answerIO(promise,reading=false){
+  return promise.catch(error=>{
+    if(error.name==='AbortError' || error.name==='TimeoutError')throw error;
+    if(error instanceof SyntaxError)throw Error('服务返回的回答格式异常。');
+    if(!(error instanceof TypeError))throw error;
+    throw new AnswerConnectionError(reading?'已连接，但接收回答时中断。':'未收到生成接口的响应。');
+  });
+}
+
 export function checkProvider(provider, config) {
+  if(config.blockedProviders?.includes(provider))throw Error('共享来源已停用或连接失败。请刷新侧栏或在账号中重新选择来源。');
   if (!Object.hasOwn(names, provider) || (config.policy !== 'prefer' && config.policy !== provider)) throw Error('当前服务已锁定，请在设置中更改。');
   if (provider === 'bailian' && (!config.allowed || (!hosted(provider,config) && !config.bailianKey?.startsWith('sk-sp-')))) throw Error('请先在设置里确认套餐适用范围并填写 Token Plan 密钥，或复制问题到支持的工具。');
   if (provider === 'openai' && !hosted(provider,config) && (!config.openaiKey || config.openaiKey.startsWith('sk-sp-'))) throw Error('请先在设置中填写独立的 OpenAI API Key。');
@@ -99,7 +119,7 @@ export async function testProvider(provider, config) {
   return open ? '模型信息可读取，未测试生成' : '套餐接口响应正常';
 }
 
-export async function ask({ provider, config, question, source, history, signal, onText, onInfo }) {
+export async function ask({ provider, config, question, source, history, signal, onText, onInfo, stream=true }) {
   checkProvider(provider, config);
   const open = provider === 'openai';
   const options=open?generation(config):{};
@@ -112,30 +132,33 @@ export async function ask({ provider, config, question, source, history, signal,
   if (image) content.push(open ? { type:'input_image', image_url:image } : { type:'image_url', image_url:{ url:image } });
   const input = [...history, { role:'user', content }];
   const payload = open
-    ? { model, stream:true, store:false, instructions, input, max_output_tokens:options.maxOutputTokens,
+    ? { model, stream, store:false, instructions, input, max_output_tokens:options.maxOutputTokens,
         reasoning:options.reasoningEffort==='auto'?undefined:{effort:options.reasoningEffort} }
-    : { model, stream:true, messages:[{ role:'system', content:instructions }, ...input] };
-  const response = await fetch(url, {
+    : { model, stream:true, max_tokens:config.sharedOutput, stream_options:config.sharedOutput?{include_usage:true}:undefined, messages:[{ role:'system', content:instructions }, ...input] };
+  const response = await answerIO(fetch(url, {
     method:'POST', signal, redirect:'error', credentials:'omit',
     headers:{ Authorization:'Bearer ' + config[provider + 'Key'], 'Content-Type':'application/json' },
     body: JSON.stringify(payload)
-  });
+  }));
   if (!response.ok) throw Error(`${names[provider]} ${response.status} · ${failure(response.status)} 未切换服务。`);
   let answer = '';
   let info={};
   if (response.headers.get('content-type')?.includes('application/json')) {
-    const data = await response.json();
+    const data = await answerIO(response.json(),true);
     if(open){
+      if(data?.error || data?.status==='failed')throw Error('模型未能完成回答，请检查所选模型或额度。');
       info=responseInfo(data);
       if(data.status==='incomplete'&&!info.limited)throw Error('模型未能完成回答。');
     }
+    if(config.sharedOutput)info=planInfo(data.usage);
     answer = (open ? data.output?.flatMap(o => o.content || []).map(c => c.text || c.refusal).join('') : data.choices?.[0]?.message?.content) || '';
     onText(answer);
   } else {
+    if(!response.body)throw new AnswerConnectionError('已连接，但服务没有返回回答内容。');
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer = '', complete = false;
     while (!complete) {
-      const { value, done } = await reader.read();
+      const { value, done } = await answerIO(reader.read(),true);
       buffer += done ? '\n' : value;
       const lines = buffer.split('\n');
       buffer = lines.pop();
@@ -145,19 +168,20 @@ export async function ask({ provider, config, question, source, history, signal,
         if (!raw) continue;
         if (raw === '[DONE]') { complete = true; break; }
         const event = JSON.parse(raw);
+        if(config.sharedOutput&&event.usage)info=planInfo(event.usage);
         if(open && ['response.completed','response.incomplete'].includes(event.type))info=responseInfo(event.response);
         if(event.type==='response.incomplete' && info.limited){complete=true;break}
         if (event.error || ['error','response.failed','response.incomplete'].includes(event.type)) throw Error('模型未能完成回答，请检查所选模型或额度。');
         const delta = open ? (['response.output_text.delta','response.refusal.delta'].includes(event.type) ? event.delta : '') : event.choices?.[0]?.delta?.content;
         if (delta) { answer += delta; onText(answer); }
-        if (event.type === 'response.completed' || event.choices?.[0]?.finish_reason === 'stop') complete = true;
+        if (event.type === 'response.completed' || (!config.sharedOutput&&event.choices?.[0]?.finish_reason === 'stop')) complete = true;
       }
       if (done) break;
     }
-    await reader.cancel();
-    if (!complete) throw Error('回答连接中断，请重新提问。');
+    await reader.cancel().catch(()=>{});
+    if (!complete) throw new AnswerConnectionError('已连接，但回答未传输完。');
   }
-  if(open)onInfo?.(info);
+  if(open||config.sharedOutput)onInfo?.(info);
   if (!answer.trim()&&!info.limited) throw Error('没有收到文字回答，请检查模型配置。');
   return answer;
 }

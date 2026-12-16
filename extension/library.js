@@ -1,20 +1,25 @@
-import { $, action, element, handle, toast, warn, copy, decorate } from './ui.js';
+import {clipHeading,clipSize,preview,searchPattern} from './clip-text.js';
+import {isExcerpt} from './excerpt.js';
+import { $, action, element, handle, toast, warn, copy } from './ui.js';
 import { authorize, dropbox, readLegacyDropbox, DropboxError } from './dropbox.js';
-import {syncSelected,enabled,connection,syncStatus} from './destinations.js';
+import {syncSelected,enabled,connection,syncStatus,clipTargets,syncAll,resetGuestDropbox} from './destinations.js';
+import {pendingClips} from './drives.js';
 
-let vault, auth, remote, clips = [], running = false, repeat = false, state = '';
+let versions=[], generation=0, frame;
+let vault, auth, remote, clips = [], running = false, state = '';
 let controller = new AbortController();
 let testing = false, expired = false, testResult, linkAction = '';
 
 export function setupLibrary(local, link) {
   vault = local;
+  const updates=new BroadcastChannel('yezhai-clips-'+vault.owner);
+  updates.onmessage=()=>reloadClips().catch(handle);
   auth = link;
   if (auth) remote = auth.hosted ? async()=>auth.hosted : dropbox(auth);
   $('redirect').value = chrome.identity.getRedirectURL();
   $('clientId').value = auth?.clientId ?? '';
   $('dropboxGuide').open = !auth;
   updateState();
-  if (auth) startSync();
 }
 
 function updateState() {
@@ -22,11 +27,9 @@ function updateState() {
   const busy = Boolean(linkAction);
   const connecting = linkAction === 'connect';
   $('sync').disabled = running || busy;
-  $('sync').textContent = '立即同步';
-  decorate($('sync'),'sync');
   $('connect').hidden = connected && !expired;
   $('connect').disabled = busy || running;
-  $('connect').textContent = connecting ? '授权中…' : expired ? '重新授权' : enabled('clip','dropbox')?'授权并同步收藏':'授权 Dropbox';
+  $('connect').textContent = connecting ? '授权中…' : expired ? '重新授权' : '授权 Dropbox';
   $('clientId').disabled = connected || busy;
   $('oldDropbox').closest('details').hidden = !connected || expired || !!auth?.hosted;
   $('oldDropbox').hidden = !connected || expired || !!auth?.hosted;
@@ -41,26 +44,72 @@ function updateState() {
   status.dataset.state = busy || !connected || testing ? '' : expired || testResult?.failed ? 'error' : 'ok';
   const progress = connecting ? '正在等待 Dropbox 返回授权结果…' : busy ? '正在断开 Dropbox…' : '';
   $('cloudStatus').textContent = progress || (connected ? state : '尚未连接 Dropbox。');
-  connection('dropbox',connected&&!expired?auth.account:null);
-  const targets=['cloud','dropbox','baidu'].filter(p=>enabled('clip',p)&&(p!=='dropbox'||connected)).map(p=>({cloud:'页摘云',dropbox:'Dropbox',baidu:'百度网盘'})[p]);
-  $('status').textContent = clips.length+' 条 · '+(targets.join(' · ')||'仅本机');
+  connection('dropbox',connected&&!expired?auth.account:null,undefined,expired);
+  scheduleProgress();
   syncStatus('dropbox',connected?state:'',state.includes('失败')||expired);
 }
 
-export async function reloadClips() {
-  clips = await vault.clips();
-  updateState();
-  if (!$('library').hidden) render();
+// A slow read from an old binding or search must never overwrite a newer view.
+document.addEventListener('clip-progress',scheduleProgress);
+function scheduleProgress(){
+  generation++;
+  if(!vault || $('library').hidden || frame)return;
+  frame=requestAnimationFrame(()=>{
+    frame=null;
+    refreshProgress(generation).catch(handle);
+  });
+}
+async function refreshProgress(version){
+  const targets=clipTargets();
+  const labels=targets.map(t=>t.label).join(' · ');
+  let waiting,failed=false;
+  try{
+    waiting=await pendingClips(vault,versions,targets);
+  }catch{
+    failed=true;
+    waiting=new Map(versions.map(item=>[item.id,['暂时无法读取进度']]));
+  }
+  if(version!==generation || $('library').hidden)return;
+  const outstanding=[...new Set([...waiting.values()].flat())];
+  if(!versions.length)for(const target of targets)if(!target.binding)outstanding.push(target.label);
+  const state=missing=>!labels?'local':missing?.length?'pending':'done';
+  const hint=missing=>!labels?'仅保存在本机，未开启收藏同步':
+    missing?.length?'待同步 · '+missing.join(' · '):'已同步至 '+labels;
+  const total=$('sync').querySelector('.clipIndicator');
+  total.dataset.state=state(outstanding);
+  const message=failed?'暂时无法读取同步进度':hint(outstanding);
+  $('sync').title=message+(labels?'。约每 10 分钟检查一次，点击可立即同步。':'');
+  $('sync').setAttribute('aria-description',message);
+  $('status').textContent=clips.length+' 条 · '+(labels||'仅本机')+
+    (waiting.size?' · '+waiting.size+' 项待同步':'');
+  for(const row of $('results').querySelectorAll('details')){
+    const icon=row.querySelector('.clipIndicator');
+    const missing=waiting.get(row.dataset.id);
+    icon.dataset.state=state(missing);
+    icon.title=hint(missing);
+    icon.setAttribute('aria-label',icon.title);
+  }
 }
 
-export function startSync() {
-  document.dispatchEvent(new Event('cloud-sync'));
-  document.dispatchEvent(new Event('drive-sync'));
+export async function reloadClips(revealId) {
+  const rows=await vault.rows();
+  versions=rows.map(({id,deleted})=>({id,deleted}));
+  clips=rows.filter(item=>!item.deleted).sort((a,b)=>b.time-a.time);
+  updateState();
+  if ($('library').hidden)return;
+  if(revealId)$('search').value='';
+  render();
+  if(revealId){
+    const item=Array.from($('results').children).find(el=>el.dataset.id===revealId);
+    if(!item)return toast('这条收藏已移除或不在当前账号中');
+    item.open=true;
+    item.scrollIntoView({block:'start'});
+  }
 }
-document.addEventListener('drive-sync',syncDropbox);
-async function syncDropbox() {
+
+export async function syncDropbox() {
   if (!auth || expired || linkAction || (!enabled('clip','dropbox')&&!enabled('note','dropbox'))) {state='';updateState();return}
-  if (running) { repeat = true; return; }
+  if (running) return;
   running = true;
   state = '正在同步 Dropbox…';
   updateState();
@@ -70,9 +119,8 @@ async function syncDropbox() {
     await navigator.locks.request('yez-sync', { signal }, async () => {
       const current = auth.hosted?auth:await vault.read('dropbox');
       if (current?.refresh !== auth?.refresh) throw Error('连接已变更，请重新打开侧栏。');
-      const cloud = await remote(signal);
-      if(await syncSelected('dropbox',cloud,current.account,enabled('clip','dropbox')))
-        document.dispatchEvent(new Event('cloud-sync'));
+      if(await syncSelected('dropbox',()=>remote(signal),current.account,enabled('clip','dropbox')))
+        await reloadClips();
     });
     state = 'Dropbox 已同步 · ' + new Date().toLocaleTimeString('zh-CN');
   } catch (e) {
@@ -82,17 +130,14 @@ async function syncDropbox() {
     if (!signal.aborted && !$('chat').hidden) toast('Dropbox 尚未同步，请在「收藏」查看状态。');
   } finally {
     running = false;
-    await reloadClips().catch(handle);
-    if (repeat) { repeat = false; syncDropbox(); }
+    updateState();
   }
 }
 
-window.addEventListener('online', syncDropbox);
-setInterval(() => { if (auth && !running) syncDropbox(); }, 300000);
 $('sync').onclick = () => {
-  if(!enabled('clip','cloud')&&!enabled('clip','baidu')&&!(auth&&enabled('clip','dropbox')))return $('librarySettings').click();
-  startSync();
-  toast('已请求同步，进度见同步设置');
+  if(!['cloud','baidu','dropbox'].some(p=>enabled('clip',p)||enabled('note',p)))return $('librarySettings').click();
+  syncAll();
+  toast('已请求同步收藏和记事本');
 };
 $('dropboxTest').onclick = async () => {
   const { signal } = controller;
@@ -124,6 +169,7 @@ async function connectDropbox() {
   let grant;
   try {
     grant = await authorize(key, $('redirect').value, controller.signal);
+    if(vault.owner==='guest' && auth?.account!==grant.account)await resetGuestDropbox(grant.account);
     await vault.write('dropbox', grant);
     auth = grant;
     expired = false;
@@ -138,7 +184,6 @@ async function connectDropbox() {
     linkAction = '';
     updateState();
   }
-  startSync();
 }
 $('disconnect').onclick = async () => {
   linkAction = 'disconnect';
@@ -157,55 +202,113 @@ $('disconnect').onclick = async () => {
   finally { linkAction = ''; updateState(); }
 };
 
+// Keep literal page text out of HTML parsing, including search matches.
+function highlight(node,text,pattern){
+  if(!pattern){node.append(text);return node}
+  let offset=0;
+  let start=-1;
+  for(const match of text.matchAll(new RegExp(pattern.source,'giu'))){
+    if(start<0 || match.index!==offset){
+      if(start>=0)node.append(element('mark',text.slice(start,offset)));
+      if(match.index>offset)node.append(text.slice(offset,match.index));
+      start=match.index;
+    }
+    offset=match.index+match[0].length;
+  }
+  if(start>=0)node.append(element('mark',text.slice(start,offset)));
+  node.append(text.slice(offset));
+  return node;
+}
+function showDetail(details,item,excerpt,pattern){
+  const hasURL=/^https?:\/\//i.test(item.url);
+  if(!excerpt && item.question)details.append(highlight(element('p',null,'clipQuestion'),item.question,pattern));
+  if(item.quote)details.append(highlight(element('blockquote'),item.quote,pattern));
+  if(!excerpt)details.append(highlight(element('div',null,'answer'),item.answer,pattern));
+  if(item.title||hasURL){
+    const source=element('dl',null,'clipSource');
+    for(const [label,value] of [['网页标题',item.title],['网址',hasURL&&item.url]]){
+      if(value)source.append(element('dt',label),highlight(element('dd'),value,pattern));
+    }
+    details.append(source);
+  }
+  const buttons=element('div',null,'clipActions');
+  const remove = action('删除', null, () => {
+    $('confirmDelete').showModal();
+    $('deleteNow').onclick = async () => {
+      $('confirmDelete').close();
+      try {
+        await vault.save(item.id, {deleted:true});
+        document.dispatchEvent(new CustomEvent('unsaved', {detail:item.id}));
+        await reloadClips();
+      } catch (e) { handle(e); }
+    };
+  });
+  remove.className = 'danger';
+  buttons.append(action(excerpt?'复制原文':'复制','copy',()=>copy(excerpt?item.quote:item.answer)));
+  if(hasURL){
+    buttons.append(action('复制网址',null,()=>copy(item.url)));
+    const link=element('a','打开网页 ↗');
+    link.href=item.url;
+    link.target='_blank';
+    link.rel='noopener noreferrer';
+    buttons.append(link);
+  }
+  buttons.append(remove);
+  details.append(buttons);
+}
+
+const displayInfo=new WeakMap();
 function render() {
-  const search = $('search').value.toLocaleLowerCase().trim();
+  const pattern=searchPattern($('search').value);
   const expanded = new Set([...$('results').querySelectorAll('details[open]')].map(node => node.dataset.id));
   const list = document.createDocumentFragment();
   for (const item of clips) {
-    if (search && ![item.title,item.url,item.question,item.answer,item.quote,item.model].join(' ').toLocaleLowerCase().includes(search)) continue;
+    if(!displayInfo.has(item))displayInfo.set(item,{heading:clipHeading(item),size:clipSize(item)});
+    const {heading,size}=displayInfo.get(item);
+    const snippet=preview(item,heading,pattern);
+    if(!snippet)continue;
     const details = element('details');
     details.dataset.id = item.id;
-    details.open = expanded.has(item.id);
-    const summary = element('summary', item.question.slice(0,100));
-    summary.append(element('small', `${new Date(item.time).toLocaleDateString('zh-CN')} · ${item.model}`));
+    const excerpt=isExcerpt(item);
+    if(excerpt)details.className='excerpt';
+    const summary = element('summary');
+    const indicator=element('span',null,'clipIndicator');
+    indicator.setAttribute('role','img');
+    const title=highlight(element('strong',null,'clipHeading'),heading,pattern);
+    title.title=heading;
+    const description=element('span',null,'excerptPreview');
+    if(snippet.late)description.classList.add('context');
+    if(snippet.label)description.append(element('span',snippet.label,'matchField'));
+    highlight(description,snippet.text,pattern);
+    const meta=element('small');
+    meta.append(new Date(item.time).toLocaleDateString('zh-CN'));
+    if(item.model)meta.append(' · ',highlight(element('span'),item.model,pattern));
+    const length=element('span',size.label,size.over?'clipSize over':'clipSize');
+    length.title='按选文和回答计数，不含空白。超过 1000 字仍完整保存。';
+    meta.append(' · ',length);
+    summary.append(indicator,title,description,meta);
     details.append(summary);
-    if (item.question.length > 100) details.append(element('p',item.question));
-    if (item.quote) details.append(element('blockquote',item.quote));
-    details.append(element('div',item.answer,'answer'));
-    if (/^https?:\/\//i.test(item.url)) {
-      const link = element('a',item.title || item.url);
-      link.href = item.url;
-      link.target = '_blank';
-      link.rel = 'noopener noreferrer';
-      details.append(link);
-    }
-    const remove = action('删除', null, () => {
-      $('confirmDelete').showModal();
-      $('deleteNow').onclick = async () => {
-        $('confirmDelete').close();
-        try {
-          await vault.save(item.id, {deleted:true});
-          document.dispatchEvent(new CustomEvent('unsaved', {detail:item.id}));
-          await reloadClips();
-          startSync();
-        } catch (e) { handle(e); }
-      };
-    });
-    remove.className = 'danger';
-    details.append(action('复制','copy',() => copy(item.answer)), remove);
+    // Only build the full highlighted body when it is needed.
+    const expand=()=>{
+      if(details.open&&details.childElementCount===1)showDetail(details,item,excerpt,pattern);
+    };
+    details.ontoggle=expand;
+    if(expanded.has(item.id)){details.open=true;expand()}
     list.append(details);
   }
-  if (!list.childElementCount) list.append(element('p',search ? '没有找到相关收藏' : '点击回答下方的「收藏」，在这里查看。'));
+  $('searchCount').hidden=!pattern;
+  $('searchCount').textContent=pattern?(list.childElementCount?'找到 '+list.childElementCount+' 条收藏':'没有找到相关收藏'):'';
+  if (!list.childElementCount && !pattern) list.append(element('p','选中网页文字或查看回答时，点「收藏」保存到这里。'));
   $('results').replaceChildren(list);
+  scheduleProgress();
 }
 $('search').oninput = render;
 
 export async function saveClip(clip) {
   const id = crypto.randomUUID();
   await vault.save(id, clip);
-  toast('已收藏在本机');
+  toast('已收藏 · '+clipSize(clip).label);
   await reloadClips();
-  startSync();
   return id;
 }
 
@@ -218,6 +321,5 @@ $('oldDropbox').onclick=async()=>{
     if(!confirm('合并旧版 Dropbox 的 '+items.length+' 条收藏和删除记录？已开启的同步服务将收到这些变化。'))return;
     await vault.merge(items);
     await reloadClips();
-    startSync();
   }catch{warn('导入失败，请检查旧主密码、网盘文件及连接。')}
 };

@@ -1,4 +1,5 @@
 'use client';
+import Team,{summary} from './team';
 import {useEffect,useState} from 'react';
 import {createAuthClient} from '@neon/auth/next';
 const auth=createAuthClient();
@@ -8,12 +9,17 @@ const services={openai:'OpenAI',bailian:'百炼',dropbox:'Dropbox',baidu:'百度
 const callback='https://eafjanbmbhkipihmlkfifdaackbjbapc.chromiumapp.org/yezhai';
 async function cloud(action,body={}) {
   const res=await fetch('/api/cloud/'+action,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
-  if(!res.ok) throw Error('云端操作失败，请重新登录或稍后再试。');
-  return res.json();
+  const data=await res.json().catch(()=>null);
+  if(!res.ok||!data)throw Object.assign(Error(data?.error||'云端操作失败，请重新登录或稍后再试。'),{status:res.status});
+  return data;
 }
 export default function Page(){
   const [mode,setMode]=useState('login'),[email,setEmail]=useState(''),[link,setLink]=useState(null);
   const [msg,notice]=useState(''),[busy,setBusy]=useState(true),[stats,setStats]=useState(null);
+  const [team,setTeam]=useState(null),[invite,setInvite]=useState('');
+  const [inviter,setInviter]=useState('');
+  const reload=async()=>setTeam(await cloud('team'));
+  function clearInvite(){sessionStorage.removeItem('invite');setInvite('')}
   const [connections,setConnections]=useState([]);
   const [backups,setBackups]=useState([]);
   const [devices,setDevices]=useState([]),[trash,setTrash]=useState([]);
@@ -21,9 +27,23 @@ export default function Page(){
   async function home(user) {
     setEmail(user.email);go('home');
     const [data,deviceList,removed,days,managed]=await Promise.all(['status','devices','trash','backups','connections'].map(a=>cloud(a)));
-    setStats(data);setDevices(deviceList);setConnections(managed.connections||[]);setTrash(removed);setBackups(days);
+    setStats(data);await reload();setDevices(deviceList);setConnections(managed.connections||[]);setTrash(removed);setBackups(days);
   }
   useEffect(()=>{
+    const token=new URLSearchParams(location.hash.slice(1)).get('invite');
+    if(token!==null){
+      history.replaceState(null,'',location.pathname+location.search);
+      if(!/^[\w-]{43}$/.test(token)){clearInvite();notice('邀请链接格式不正确。')}
+      else sessionStorage.setItem('invite',token);
+    }
+    const pending=sessionStorage.getItem('invite');
+    if(pending){
+      setInvite(pending);go('register');
+      cloud('invite-preview',{token:pending}).then(info=>{
+        if(info.valid)setInviter(info);
+        else {clearInvite();notice('邀请已过期、被撤销或名额已满。请向主账号索取新链接。')}
+      }).catch(()=>notice('暂时无法核对邀请，请刷新后重试。'));
+    }
     const q=new URLSearchParams(location.search), state=q.get('state'),challenge=q.get('challenge');
     if(/^[\w-]{43}$/.test(challenge||'') && /^[a-f0-9-]{36}$/.test(state||'')) setLink({state,challenge});
     auth.getSession().then(({data,error})=>{
@@ -98,14 +118,24 @@ export default function Page(){
     </aside>
     <section><div className="content">
       <h2>{titles[mode]}</h2>
+      {invite&&<div className="card">
+        <strong>{inviter?inviter.host+' 邀请你成为页摘子账号':'正在确认邀请…'}</strong>
+        <p>注册并验证邮箱，或登录已有账号后确认加入。共享凭证仅可使用，可随时切换回自己的。主账号能看到你的邮箱和用量。收藏与便签按账号存入 Neon。选用共享网盘后，网盘持有人能看到明文备份。</p>
+        <p>{inviter&&('邀请共享 · '+summary(inviter.shares))}</p>
+        {mode==='home'&&<button disabled={busy||!inviter} onClick={()=>run(async()=>{
+          await cloud('join',{token:invite});clearInvite();await home({email});notice('已加入，请重新打开插件侧栏。');
+        })}>用 {email} 加入</button>}
+        <button disabled={busy} className="link" onClick={clearInvite}>忽略邀请</button>
+      </div>}
       {mode==='home'?<>
         <p className="address">{email}</p>
-        {link && <><p>允许本机的页摘插件连接此账号？此设备能使用已托管的 AI 额度和网盘授权，包括已开启的网盘同步。页摘云收藏同步需单独开启。</p>
+        {link && <><p>允许本机的页摘插件连接此账号？此设备能使用已托管的 AI 额度和网盘授权，包括已开启的网盘同步。登录后收藏和便签会自动同步至 Neon。</p>
         <button disabled={busy} onClick={()=>run(async()=>{
           const {code}=await cloud('authorize',{challenge:link.challenge});
           location.assign(callback+'?'+new URLSearchParams({code,state:link.state}));
         })}>连接页摘插件</button></>}
         {stats && <><div className="count">云端收藏 <b>{stats.count} 条</b></div>
+          <Team data={team} cloud={cloud} reload={reload} run={run} busy={busy} notice={notice}/>
           <details><summary>凭证托管 · {connections.length}</summary>
             <p>在插件的「账号」页添加或替换凭证。移除后，所有设备将失去这份托管授权，本机保存的原凭证不受影响。</p>
             {connections.map(c=><div key={c.provider} className="line">
@@ -128,14 +158,14 @@ export default function Page(){
             <p>可恢复 30 天内删除的云端收藏，最多显示最近 100 条。恢复后请在插件同步。</p>
             {trash.map(d=><div className="line" key={d.id}>{d.question}<button disabled={busy} className="link" onClick={()=>run(async()=>{await cloud('recover',{id:d.id});await home({email})})}>恢复</button></div>)}
           </details></>}
-        <button disabled={busy} className="link" onClick={()=>run(async()=>{const {error}=await auth.signOut();if(error)throw Error();setStats(null);setConnections([]);setDevices([]);setTrash([]);go('login')})}>退出此会话及关联插件</button>
+        <button disabled={busy} className="link" onClick={()=>run(async()=>{const {error}=await auth.signOut();if(error)throw Error();setStats(null);setTeam(null);setConnections([]);setDevices([]);setTrash([]);go('login')})}>退出此会话及关联插件</button>
       </>:<>
         <p>{link?'登录后即可连接 Chrome 侧栏':'使用邮箱管理你的页摘账号'}</p>
         <form onSubmit={onSubmit} key={mode}>
           <label>邮箱地址<input type="email" autoComplete="email" placeholder="name@example.com" value={email} onChange={e=>setEmail(e.target.value.trim())} required readOnly={coded} maxLength="254"/></label>
           {coded && <label>邮箱验证码<input name="otp" inputMode="numeric" autoComplete="one-time-code" required pattern="[0-9]{6}" maxLength="6" placeholder="6 位数字"/></label>}
           {!['forgot','verify'].includes(mode) && <label>{mode==='reset'?'新密码':'密码'}<input name="password" autoComplete={mode==='login'?'current-password':'new-password'} type="password" placeholder="至少 8 位字符" required minLength="8" maxLength="128"/></label>}
-          <button disabled={busy}>{busy?'请稍候…':submit[mode]}</button>
+          <button disabled={busy||!!(invite&&!inviter)}>{busy?'请稍候…':submit[mode]}</button>
         </form>
         <div className="links">
           {mode==='login'?<><button className="link" disabled={busy} onClick={()=>go('register')}>注册账号</button><button className="link" disabled={busy} onClick={()=>go('forgot')}>忘记密码？</button></>:<button className="link" disabled={busy} onClick={()=>go('login')}>返回登录</button>}

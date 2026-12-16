@@ -3,56 +3,145 @@
   globalThis.pageClipActive=true;
   const host=document.createElement('div'),shadow=host.attachShadow({mode:'closed'});
   const bar=document.createElement('div');
-  bar.style.cssText='display:flex;flex-wrap:wrap;gap:2px;max-width:min(440px,94vw);max-height:32vh;overflow:auto;padding:4px;background:#fff;border:1px solid #d6e0e1;border-radius:11px;box-shadow:0 4px 24px #132e352a';
+  host.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;top:0!important;left:0!important;width:max-content!important';
+  bar.style.cssText='display:flex;align-items:center;flex-wrap:wrap;gap:3px;max-width:min(440px,calc(100vw - 22px));max-height:32vh;overflow:auto;padding:4px;background:#fff;border:1px solid #d6e0e1;border-radius:11px;box-shadow:0 4px 24px #132e352a';
+  bar.setAttribute('role','group');
+  bar.setAttribute('aria-label','页摘划词指令');
   shadow.append(bar);
-  let items=[];
-  const hide=()=>host.remove();
-  function quote(){
-    const selection=getSelection();
-    if(!selection||selection.isCollapsed||!selection.rangeCount||!chrome.runtime?.id)return '';
-    if(selection.anchorNode?.parentElement?.closest('input,textarea,[contenteditable]'))return '';
-    return selection.toString().trim().slice(0,16000);
+  let items,loading,timer,revision=0,anchor;
+  const hide=()=>{revision++;clearTimeout(timer);host.remove()};
+  const editable=node=>{
+    const el=node?.nodeType===1?node:node?.parentElement;
+    return el?.isContentEditable||el?.closest('input,textarea,select,[role="textbox"]');
+  };
+  function selected(){
+    if(!chrome.runtime?.id)return;
+    const s=getSelection();
+    if(!s?.rangeCount||s.isCollapsed)return;
+    const range=s.getRangeAt(0);
+    // A paragraph selection can end at offset zero of the next editable block.
+    if(!editable(range.startContainer)&&(!range.endOffset||!editable(range.endContainer)))return s;
   }
+  // Load just the action names and bindings, without sending any selection to the worker.
+  function actions(){
+    return loading??=chrome.runtime.sendMessage({type:'actions'}).then(list=>{
+      items=list||[];
+      return items;
+    }).catch(()=>{loading=null});
+  }
+  chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==='local'&&changes.quickCommands){
+      hide();items=loading=null;
+      if(selected())actions();
+    }
+  });
   function invoke(commandId){
-    const text=quote();hide();
-    if(text)chrome.runtime.sendMessage({type:'quote',text,commandId}).catch(()=>{});
+    const text=selected()?.toString().trim();
+    hide();
+    if(text)chrome.runtime.sendMessage({type:'quote',text:text.slice(0,16000),title:document.title,commandId}).catch(()=>{});
+  }
+  function place(){
+    const {width,height}=bar.getBoundingClientRect(),{left,top,bottom}=anchor;
+    const x=Math.max(5,Math.min(innerWidth-width-5,left-width/2));
+    const y=bottom+height+14<=innerHeight?bottom+8:Math.max(5,top-height-8);
+    host.style.setProperty('left',x+'px','important');
+    host.style.setProperty('top',y+'px','important');
+  }
+  async function bookmark(button){
+    const text=selected()?.toString().trim(),seq=++revision;
+    if(!text)return hide();
+    button.disabled=true;
+    button.textContent='收藏中…';
+    const result=text.length>320000?{error:'选文太长，请分段收藏'}:
+      await chrome.runtime.sendMessage({type:'bookmark',text,title:document.title}).catch(()=>null);
+    if(seq!==revision||!host.isConnected)return;
+    const status=document.createElement('span');
+    status.setAttribute('role','status');
+    status.style.cssText='padding:0 10px;font:500 13px/30px system-ui,sans-serif;color:'+(result?.id&&!result.size?.over?'#11685f':'#a33729');
+    status.textContent=result?.id?((result.duplicate?'已收藏过':'已收藏')+' · '+result.size.label):(result?.error||'请刷新网页后重试');
+    bar.replaceChildren(status);
+    if(result?.id){
+      button.disabled=false;
+      button.textContent='查看收藏';
+      button.onclick=e=>{
+        if(!e.isTrusted)return;
+        chrome.runtime.sendMessage({type:'viewBookmark',id:result.id}).catch(()=>{});
+        hide();
+      };
+      bar.append(button);
+    }
+    place();
+    timer=setTimeout(hide,3500);
   }
   function draw(list){
-    items=list;
     bar.replaceChildren();
-    for(const item of [{name:'问页摘'},...items]){
+    for(const item of [...list.slice(0,3),{name:'收藏',bookmark:true}]){
       const b=document.createElement('button');
+      b.type='button';
       b.textContent=item.name;
-      b.style.cssText='all:initial;cursor:pointer;border-radius:7px;font:500 13px/30px system-ui,sans-serif;padding:0 10px;white-space:nowrap;color:#11685f;background:#e5f3ef';
-      if(!item.id){b.style.background='#11685f';b.style.color='white'}
-      if(item.key)b.title='Alt / ⌥ + '+item.key;
-      b.onpointerdown=e=>e.preventDefault();
-      b.onmousedown=e=>e.preventDefault();
-      b.onclick=e=>{if(e.isTrusted)invoke(item.id)};
+      b.style.cssText='all:initial;cursor:pointer;border-radius:7px;font:500 13px/30px system-ui,sans-serif;padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;box-sizing:border-box;user-select:none;color:#11685f;background:#e5f3ef';
+      if(item.bookmark){
+        b.style.background='#11685f';
+        b.style.color='white';
+        b.title='收藏选中文字和网页地址';
+        const text=selected()?.toString().trim()||'';
+        if(text.length>1000){
+          let count=0;
+          for(const {segment} of new Intl.Segmenter('zh',{granularity:'grapheme'}).segment(text)){
+            if(segment.trim()&&++count>1000){
+              b.textContent='收藏 · 超过 1000 字';
+              b.style.background='#a33729';
+              break;
+            }
+          }
+        }
+      }else if(item.key)b.title='Alt / ⌥ + '+item.key;
+      b.onmouseenter=()=>b.style.filter='brightness(.94)';
+      b.onmouseleave=()=>b.style.filter='';
+      b.onpointerdown=b.onmousedown=e=>e.preventDefault();
+      b.onclick=e=>{if(e.isTrusted)item.bookmark?bookmark(b):invoke(item.id)};
       bar.append(b);
     }
   }
-  draw([]);
-  chrome.runtime.sendMessage({type:'actions'}).then(list=>{if(list)draw(list)}).catch(()=>{});
-  chrome.storage.onChanged.addListener((changes,area)=>{
-    if(area==='local'&&changes.quickCommands)draw(changes.quickCommands.newValue.items);
-  });
+  async function show(e){
+    if(!e.isTrusted||e.target===host||editable(e.target))return;
+    hide();
+    const seq=revision,s=selected();
+    if(!s||!s.toString().trim())return;
+    const range=s.getRangeAt(0),rects=Array.from(range.getClientRects()).filter(r=>r.bottom>=0&&r.top<=innerHeight&&r.width>0);
+    const rect=rects[s.focusNode===range.startContainer&&s.focusOffset===range.startOffset?0:rects.length-1];
+    if(!rect)return;
+    anchor={left:e.clientX??(rect.left+rect.width/2),top:rect.top,bottom:rect.bottom};
+    const list=items||await actions();
+    if(!list||seq!==revision||!selected())return;
+    draw(list);
+    document.documentElement.append(host);
+    place();
+  }
   document.addEventListener('pointerdown',e=>{if(e.target!==host)hide()},true);
+  document.addEventListener('pointerup',e=>{if(e.button===0)show(e)},true);
+  document.addEventListener('keyup',e=>{
+    if((e.shiftKey&&/^(Arrow|Home|End|Page)/.test(e.key))||((e.ctrlKey||e.metaKey)&&e.code==='KeyA'))show(e);
+  },true);
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape')hide();
     if(!e.isTrusted||e.repeat||e.isComposing||!e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||
-      e.target.closest?.('input,textarea,[contenteditable]')||!quote())return;
-    const action=items.find(i=>i.key&&e.code==='Digit'+i.key);
+      editable(e.target)||!selected())return;
+    if(!/^Digit[1-9]$/.test(e.code))return;
+    const key=e.code.slice(-1);
+    if(!items){
+      const seq=revision;
+      actions().then(list=>{
+        const item=list?.find(i=>i.key===key);
+        if(item&&revision===seq)invoke(item.id);
+      });
+      return;
+    }
+    const action=items.find(i=>i.key===key);
     if(action){e.preventDefault();e.stopPropagation();invoke(action.id)}
   },true);
+  document.addEventListener('selectionchange',()=>{if(host.isConnected&&!selected())hide()});
   document.addEventListener('scroll',hide,true);
+  window.addEventListener('resize',hide);
   window.addEventListener('pagehide',hide);
-  document.addEventListener('pointerup',e=>{
-    if(!e.isTrusted||e.button!==0||e.target===host||e.target.closest?.('input,textarea,[contenteditable]')||!quote())return;
-    host.style.cssText='all:initial!important;position:fixed!important;z-index:2147483647!important;top:0!important;left:0!important';
-    document.documentElement.append(host);
-    const {width,height}=bar.getBoundingClientRect();
-    host.style.setProperty('left',Math.max(4,Math.min(innerWidth-width-5,e.clientX-32))+'px','important');
-    host.style.setProperty('top',Math.max(4,e.clientY+height+12<innerHeight?e.clientY+10:e.clientY-height-9)+'px','important');
-  },true);
 })();

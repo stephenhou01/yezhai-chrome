@@ -13,6 +13,39 @@ const manifestPath=path.join(source,'manifest.json');
 const digest=x=>createHash('sha256').update(x).digest('hex');
 const keyFile=path.join(os.homedir(),'.config/yezhai-publisher/release.pem');
 const args=process.argv.slice(2);
+async function publish(release,version,alreadyLive=false){
+  if(!alreadyLive){
+    console.log('正在发布页摘 '+version);
+    const created=await releaseRequest('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(release)});
+    if(created.version!==version)throw Error('云端未确认版本');
+  }
+  const remote=await releaseRequest();
+  if(remote.header!==release.header || remote.signature!==release.signature)throw Error('线上版本未匹配，请查看发布记录。');
+  await fetchPart(remote,'files');
+  await fetchPart(remote,'zip');
+}
+
+// Promote an already tested bundle without rebuilding from a different working tree.
+async function publishPacked(){
+  const version=args[1];
+  if(args.length!==2 || !rank(version))throw Error('请指定已打包的版本号，如 2.4.7');
+  const {header,signature,files,zip}=JSON.parse(fs.readFileSync(path.join(work,'release-'+version+'.json')));
+  const meta=await verifyHeader({header,signature});
+  if(meta.version!==version || digest(files)!==meta.digest || digest(Buffer.from(zip,'base64'))!==meta.zipDigest ||
+     JSON.parse(Buffer.from(JSON.parse(files)['manifest.json'],'base64')).version!==version)
+    throw Error('签名包版本或内容不一致，已停止发布。');
+  const latest=await releaseRequest();
+  const current=latest.empty?null:(await verifyHeader(latest)).version;
+  if(current && rank(current)>rank(version))throw Error('线上版本更新，不能降级。');
+  if(current===version)console.log('线上已有页摘 '+version+'，只回读校验。');
+  await publish({header,signature,files,zip},version,current===version);
+  console.log('页摘 '+version+' 已发布并通过回读校验');
+}
+
+if(args[0]==='--packed')await publishPacked();
+else await buildRelease();
+
+async function buildRelease(){
 const pack=args[0]==='--pack';
 if(pack)args.shift();
 const notes=args.join(' ').trim()||'改进阅读体验和稳定性。';
@@ -68,14 +101,9 @@ try {
   fs.writeFileSync(path.join(work,'release-'+version+'.json'),JSON.stringify(release));
   fs.writeFileSync(path.join(root,'Yezhai-Chrome-'+version+'.zip'),bytes);
   if(!pack){
-    console.log('正在发布页摘 '+version);
-    const created=await releaseRequest('',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(release)});
-    if(created.version!==version)throw Error('云端未确认版本');
+    await publish(release,version);
     fs.writeFileSync(manifestPath,Buffer.from(files['manifest.json'],'base64'));
-    const remote=await releaseRequest();
-    if(remote.header!==header || remote.signature!==signature)throw Error('线上版本未匹配，请查看发布记录。');
-    await fetchPart(remote,'files');
-    await fetchPart(remote,'zip');
   }
   console.log('页摘 '+version+' 已'+(pack?'本地打包':'发布并通过回读校验'));
 } finally {fs.rmSync(stage,{recursive:true,force:true})}
+}

@@ -2,11 +2,11 @@ import {chromium} from 'playwright';
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
 
-const dir=resolve('../extension');
+const dir=resolve(process.env.EXTENSION_DIR||'../extension');
 const url='chrome-extension://eafjanbmbhkipihmlkfifdaackbjbapc/panel.html';
 const id=crypto.randomUUID(),connections=[],calls=[];
 const errors=[];
-let config;
+let config,shared=false;
 async function computer(run){
   const ctx=await chromium.launchPersistentContext('',{headless:true,channel:'chromium',executablePath:process.env.CHROME,
     args:['--disable-extensions-except='+dir,'--load-extension='+dir]});
@@ -27,8 +27,18 @@ async function computer(run){
       }
       const input=req.postDataJSON();
       let json={ok:true};
-      if(action==='status') json={count:0,id,config};
-      if(action==='connections') json={connections,config};
+      if(action==='status') json={count:0,id,config,role:shared?'member':'owner'};
+      if(action==='pull'||action==='notes-pull')json={items:[],after:0,more:false};
+      if(action==='invite'){
+        assert.deepEqual(input,{days:7,uses:1,shares:{bailian:false,openai:true,dropbox:false,baidu:true}});
+        json={token:'a'.repeat(43)};
+      }
+      if(action==='connections') json=shared?{connections:[],sharing:{
+        id:'team1',shares:{bailian:false,openai:true,baidu:true,dropbox:false},services:[
+          {provider:'openai',model:'gpt-5.4-mini',maxOutputTokens:1024,revision:crypto.randomUUID()},
+          {provider:'baidu',binding:'fixed',revision:crypto.randomUUID()}],
+
+      }}:{connections,config};
       if(action==='config'){
         assert(!('openaiKey' in input.prefs));
         config={prefs:input.prefs,version:crypto.randomUUID()};
@@ -42,8 +52,9 @@ async function computer(run){
       if(action==='gateway'){
         calls.push(input.provider+':'+input.op);
         if(input.op==='ask'&&input.provider==='openai'){
+          assert.equal(!!input.delegated,shared);
           assert.equal(input.maxOutputTokens,1024);
-          assert.equal(input.reasoningEffort,'low');
+          assert.equal(input.reasoningEffort,shared?'auto':'low');
           assert.equal(input.model,'gpt-5.4-mini');
           return r.fulfill({contentType:'application/x-ndjson',body:'{"delta":"部分回答"}\n{"done":true,"info":{"limited":true,"usage":{"input":100,"output":1024,"reasoning":952,"cached":10}}}\n'});
         }
@@ -60,13 +71,23 @@ async function computer(run){
     },id);
     await p.reload();
     await p.click('#accountButton');
-    await p.waitForSelector('#hostList button');
+    await p.waitForSelector(shared?'#memberInfo':'#hostList button');
     await run(p);
     assert.deepEqual(errors,[]);
   } finally {await ctx.close()}
 }
 
 await computer(async p=>{
+  await p.click('#invitation summary');
+  assert.equal(await p.locator('#invitation input[type=checkbox]').count(),4);
+  assert.equal(await p.locator('#invitation input:checked').count(),0);
+  await p.check('#share-openai');
+  await p.check('#share-baidu');
+  await p.click('#inviteCreate');
+  await p.waitForSelector('#inviteUrl');
+  assert.equal(await p.locator('#invitation input:checked').count(),0);
+  assert.match(await p.innerText('#inviteScopes'),/OpenAI API Key、百度网盘/);
+  assert((await p.inputValue('#inviteUrl')).endsWith('#invite='+'a'.repeat(43)));
   await p.evaluate(async()=>{
     const {guest}=await import('./account.js');
     await guest.write('settings',{bailianKey:'sk-sp-private-test-1234',openaiKey:'sk-private-test-1234',
@@ -94,6 +115,7 @@ await computer(async p=>{
   for(const provider of ['openai','bailian']){
     assert.equal(await p.inputValue('#'+provider+'Model'),provider+'-demo');
     assert.equal(await p.inputValue('#'+provider+'Key'),'');
+    await p.click('#'+provider+'Details summary');
     await p.click('#'+provider+'Test');
     await p.locator('#'+provider+'Status').getByText('连接正常').waitFor();
   }
@@ -105,7 +127,8 @@ await computer(async p=>{
   await p.fill('#prompt','测试');
   await p.click('#send');
   await p.getByText('云端回答').waitFor();
-  for(const op of ['openai:test','bailian:test','bailian:ask','baidu:list','dropbox:list','dropbox:test','baidu:test'])assert(calls.includes(op),op);
+  assert(!calls.some(op=>op.endsWith(':list')));
+  for(const op of ['openai:test','bailian:test','bailian:ask','dropbox:test','baidu:test'])assert(calls.includes(op),op);
   await p.click('#accountButton');
   await p.click('#aiTab');
   await p.click('#fetchModels');
@@ -137,6 +160,51 @@ await computer(async p=>{
   await p.locator('.answerActions .saved').waitFor();
   await p.click('[data-view=library]');
   await p.locator('#results summary').first().click();
-  await p.locator('#results').getByText('部分回答',{exact:false}).first().waitFor();
+  await p.waitForSelector('#results details[open] .answer');
+  assert.equal(await p.innerText('#results details[open] .answer'),'部分回答');
 });
 console.log('Three separate Chrome profiles passed',calls);
+shared=true;
+calls.length=0;
+await computer(async p=>{
+  assert(!await p.isVisible('#invitation'));
+  assert(await p.isVisible('#hostControls'));
+  assert(await p.isDisabled('#source-dropbox'));
+  for(const key of ['openai','baidu'])await p.locator('#source-'+key).selectOption({index:1});
+  await Promise.all([p.waitForEvent('load'),p.click('#applySources')]);
+  await p.waitForSelector('#memberInfo');
+  assert(await p.isVisible('#cloudTab')&&!await p.isVisible('#baiduTab'));
+  assert(!await p.isChecked('#clip-baidu')&&!await p.locator('#clip-baidu').evaluate(el=>el.indeterminate));
+  await p.click('[data-view=chat]');
+  await p.fill('#prompt','简述');
+  await p.click('#send');
+  await p.locator('.limitNote').waitFor();
+  assert.deepEqual(calls,['openai:ask']);
+  assert.match(await p.innerText('#modelHint'),/邀请人/);
+  await p.click('#accountButton');
+  await p.click('#aiTab');
+  assert.equal(await p.inputValue('#openaiKey'),'');
+  await p.evaluate(async()=>{
+    const {store}=await import('./account.js');
+    await store.write('settings',{openaiKey:'sk-test-personal-key',policy:'openai',openaiModel:'gpt-5.4'});
+  });
+  await p.click('#accountTab');
+  await p.selectOption('#source-openai','');
+  await Promise.all([p.waitForEvent('load'),p.click('#applySources')]);
+  await p.waitForSelector('#memberInfo');
+  assert.equal(await p.inputValue('#source-openai'),'');
+  assert.equal(await p.inputValue('#source-baidu'),'fixed');
+  assert(!await p.isVisible('#baiduTab'));
+  await p.click('#aiTab');
+  assert.equal(await p.inputValue('#openaiKey'),'sk-test-personal-key');
+  await p.click('[data-view=chat]');
+  assert.doesNotMatch(await p.innerText('#modelHint'),/邀请人/);
+  assert.match(await p.innerText('#modelHint'),/gpt-5.4 /);
+  await p.click('#accountButton');
+  await p.selectOption('#source-baidu','');
+  await Promise.all([p.waitForEvent('load'),p.click('#applySources')]);
+  await p.waitForSelector('#baiduTab');
+  assert.equal(await p.inputValue('#source-openai'),'');
+  assert.deepEqual(calls,['openai:ask']);
+});
+console.log('Owner invitation and delegated AI with independent personal and shared drive choices passed');

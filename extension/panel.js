@@ -5,15 +5,60 @@ import { testProvider, efforts, listModels, modelPrefs, validModel } from './ai.
 import {presets} from './usage.js';
 import {request} from './cloud.js';
 import { setupBackup } from './backup.js';
-import { reloadClips, setupLibrary } from './library.js';
+import { reloadClips, setupLibrary, syncDropbox } from './library.js';
 import { setupChat, attachQuote, refreshModel, useCommand } from './chat.js';
 import {setupCommands} from './command-ui.js';
 import {setupNotes,refreshNotes} from './notes.js';
-import {prepareSync} from './destinations.js';
+import {setupProfile} from './profile.js';
+import {prepareSync,scheduleSync} from './destinations.js';
 
-const {config,drives}=await setupHosted({session,store:vault,guest});
-const configured=()=>Boolean((config.allowed && (config.bailianKey||config.hosted.bailian)) || config.openaiKey || config.hosted.openai);
+const {config,drives,active=config}=await setupHosted({session,store:vault,guest});
+const configured=()=>Boolean((active.allowed && (active.bailianKey||active.hosted.bailian)) || active.openaiKey || active.hosted.openai);
 const access=async callback=>callback();
+
+// Keep layout independent of credentials and the policy used for requests.
+const cards=$('modelCards');
+const layout=await vault.get('modelLayout');
+if(layout?.first==='openai')cards.prepend($('openaiDetails').parentElement);
+function saveLayout(){
+  vault.put('modelLayout',{
+    first:cards.firstElementChild.dataset.provider,
+    bailian:$('bailianDetails').open,openai:$('openaiDetails').open
+  }).catch(handle);
+}
+function labelMoves(){
+  for(const card of cards.children){
+    const move=card.querySelector('.moveModel');
+    const direction=card===cards.firstElementChild?'下移':'上移';
+    move.title=direction+card.querySelector('strong').textContent;
+    move.setAttribute('aria-label',move.title);
+  }
+}
+labelMoves();
+for(const card of cards.children){
+  const provider=card.dataset.provider,details=card.querySelector('details');
+  details.open=layout?.[provider]??(config.policy===provider);
+  details.ontoggle=saveLayout;
+  const move=card.querySelector('.moveModel');
+  move.onclick=()=>{
+    cards.prepend(cards.lastElementChild);
+    labelMoves();
+    saveLayout();
+    move.focus({preventScroll:true});
+    move.scrollIntoView({block:'nearest'});
+  };
+}
+// Let Chrome focus invalid inputs even when the user closed their section.
+$('configure').addEventListener('invalid',event=>{
+  const details=event.target.closest('details');
+  if(details)details.open=true;
+},true);
+function warnModel(provider,message){
+  const details=$(provider+'Details');
+  details.open=true;
+  details.scrollIntoView({block:'nearest'});
+  warn(message);
+}
 
 const fields = ['policy','openaiModel','bailianModel','openaiKey','bailianKey'];
 function formValues() {
@@ -71,6 +116,9 @@ $('fetchModels').onclick=async()=>{
 document.addEventListener('prefs-saved',e=>{config.prefVersion=e.detail;config.prefsPending=false});
 function providerState(provider) {
   const values = formValues();
+  const name=$(provider+'Name');
+  name.textContent=values[provider+'Model']||'未填写模型';
+  name.title=name.textContent;
   const key = values[provider + 'Key'];
   const status = $(provider + 'Status');
   const button = $(provider + 'Test');
@@ -119,7 +167,7 @@ function configure() {
   providerState('openai');
 }
 
-function show(view) {
+function show(view,revealId) {
   if (!$('settings').hidden) {
     if (view === 'settings') return;
     const values = formValues();
@@ -133,7 +181,7 @@ function show(view) {
     if (button.dataset.view === view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
-  if (view === 'library') reloadClips().catch(handle);
+  if (view === 'library') reloadClips(revealId).catch(handle);
   if (view === 'notes') refreshNotes().catch(handle);
   if (view === 'settings') configure();
   else $('configure').reset();
@@ -154,10 +202,10 @@ for (const tab of tabs) tab.onclick = () => {
 $('configure').onsubmit = async event => {
   event.preventDefault();
   const values = formValues();
-  if ((values.bailianKey || (values.allowed && !config.hosted.bailian)) && !/^sk-sp-[\w-]+$/.test(values.bailianKey)) return warn('请填写 sk-sp- 开头的 Token Plan 专属密钥。');
-  if (values.openaiKey && (!/^sk-[\w-]+$/.test(values.openaiKey) || values.openaiKey.startsWith('sk-sp-'))) return warn('请使用正确的 OpenAI 密钥，不要填入百炼密钥。');
-  if (!values.openaiModel || !values.bailianModel) return warn('请填写模型名称。');
-  if(!validModel(values.openaiModel))return warn('请填写有效的 OpenAI 模型 ID。');
+  if ((values.bailianKey || (values.allowed && !config.hosted.bailian)) && !/^sk-sp-[\w-]+$/.test(values.bailianKey)) return warnModel('bailian','请填写 sk-sp- 开头的 Token Plan 专属密钥。');
+  if (values.openaiKey && (!/^sk-[\w-]+$/.test(values.openaiKey) || values.openaiKey.startsWith('sk-sp-'))) return warnModel('openai','请使用正确的 OpenAI 密钥，不要填入百炼密钥。');
+  if (!values.openaiModel || !values.bailianModel) return warnModel(values.openaiModel?'bailian':'openai','请填写模型名称。');
+  if(!validModel(values.openaiModel))return warnModel('openai','请填写有效的 OpenAI 模型 ID。');
   $('saveAI').disabled=true;
   try {
     const prefs=modelPrefs(values);
@@ -181,21 +229,37 @@ $('configure').onsubmit = async event => {
         return;
       }
     }
+    if(active!==config)return location.reload();
     show('chat');
     toast(values.syncPrefs?'设置已保存并同步':'设置已保存在本机');
   } catch (e) { handle(e); } finally { $('saveAI').disabled=false; }
 };
 
-setupChat({config, access, openSettings:() => { show('settings'); $('aiTab').click(); }});
+const openPreferences=()=>{show('settings');$('aiTab').click()};
+setupChat({config:active,access,openSettings:openPreferences});
 $('setup').hidden=configured();
-$('setup').onclick=()=>{show('settings');$('aiTab').click()};
-$('accountButton').onclick=()=>{show('settings');$('accountTab').click()};
-await prepareSync(vault,session,guest,drives);
+$('setup').onclick=openPreferences;
+function openAccount(){show('settings');$('accountTab').click();$('settings').scrollTop=0}
+document.addEventListener('open-account',openAccount);
+await prepareSync(vault,session,guest,drives,config);
+for(const [provider,tab] of [['dropbox','cloudTab'],['baidu','baiduTab']]){
+  if(!drives[provider]?.shared&&!config.pausedDrives?.includes(provider))continue;
+  $(tab).hidden=true;
+  $(provider+'Link').onclick=()=>$('sharing').scrollIntoView({block:'start'});
+}
 await setupCommands(id=>useCommand(id).catch(handle));
 setupLibrary(vault,drives.dropbox);
-setupBackup(vault,drives.baidu);
-await setupAccount();
+const syncBaidu=setupBackup(vault,drives.baidu);
+const account=await setupAccount();
 await setupNotes();
+await setupProfile(vault,session,show,openAccount);
+scheduleSync(account,syncDropbox,syncBaidu,reloadClips);
+document.querySelector('header').removeAttribute('aria-busy');
+for(const button of all('header button'))button.disabled=false;
+if(sessionStorage.getItem('showSharing')){
+  sessionStorage.removeItem('showSharing');
+  openAccount();
+}
 if(session){
   const key='hostReturn:'+session.id;
   const source=sessionStorage.getItem(key);
@@ -203,7 +267,7 @@ if(session){
     sessionStorage.removeItem(key);
     $('hostSource').value=source;
     $('hostSource').dispatchEvent(new Event('change'));
-    $('accountButton').click();
+    openAccount();
     $('hostControls').scrollIntoView({block:'start'});
     toast('托管状态已更新');
   }
@@ -217,6 +281,7 @@ function takeQuote(value) {
   lastQuote = value.time;
   chrome.storage.session.remove(key);
   if (Date.now() - value.time > 30000) return;
+  if(value.type==='bookmark')return show('library',value.id);
   show('chat');
   attachQuote(value);
 }

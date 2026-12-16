@@ -1,39 +1,33 @@
+import {testSQL} from './sql.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
+
 import {backup} from '../lib/daily.mjs';
 import {handle} from '../lib/cloud.mjs';
-import {revise} from '../../extension/note-data.js';
+import {revise} from '../lib/shared/note-data.js';
 
-test('SQL sync, account boundaries, PKCE, deletion and revocation',async t=>{
+async function setup(t){
   const db=new PGlite();
   t.after(()=>db.close());
   await db.exec(`CREATE SCHEMA neon_auth;
     CREATE TABLE neon_auth."user"(id uuid PRIMARY KEY,email text,"emailVerified" boolean,banned boolean);
     CREATE TABLE neon_auth.session(id uuid PRIMARY KEY,"userId" uuid,"expiresAt" timestamptz);`);
+  await db.exec('ALTER TABLE neon_auth."user" ADD COLUMN "createdAt" timestamptz DEFAULT now()');
   await db.exec(await readFile(new URL('../schema.sql',import.meta.url),'utf8'));
-  const sql=(strings,...values)=>{
-    const query=strings.reduce((s,v,i)=>s+(i?'$'+i:'')+v,'');
-    const run=client=>client.query(query,values).then(r=>r.rows);
-    return {run, then:(resolve,reject)=>run(db).then(resolve,reject)};
-  };
-  sql.transaction=queries=>db.transaction(async tx=>{
-    const out=[];
-    for(const q of queries) out.push(await q.run(tx));
-    return out;
-  });
+  const sql=testSQL(db);
   async function call(action,input={},auth=null,status=200){
     const headers={'Content-Type':'application/json',Origin:'https://local.test'};
     if(typeof auth==='string')headers.Authorization='Bearer '+auth;
     const res=await handle(new Request('https://local.test/api/cloud/'+action,{method:'POST',headers,body:JSON.stringify(input)}),action,sql,async()=>auth);
     assert.equal(res.status,status,action);
-    return res.json();
+    return res.headers.get('content-type')?.includes('ndjson')?res.text():res.json();
   }
   async function device(){
     const id=randomUUID(),sid=randomUUID();
-    await sql`INSERT INTO neon_auth."user" VALUES(${id},'test@example.invalid',true,false)`;
+    await sql`INSERT INTO neon_auth."user"(id,email,"emailVerified",banned) VALUES(${id},'test@example.invalid',true,false)`;
     await sql`INSERT INTO neon_auth.session VALUES(${sid},${id},now()+interval '1 hour')`;
     const web={user:{id,emailVerified:true},session:{id:sid}};
     const verifier=randomBytes(32).toString('base64url');
@@ -44,6 +38,11 @@ test('SQL sync, account boundaries, PKCE, deletion and revocation',async t=>{
     await call('exchange',{code,verifier},null,401);
     return {web,token,sid,id};
   }
+  return {sql,device,call};
+}
+
+test('SQL sync, account boundaries, PKCE, deletion and revocation',async t=>{
+  const {sql,device,call}=await setup(t);
   await call('status',{},null,401);
   const a=await device(),b=await device();
   const note=revise({id:randomUUID(),title:'标题',text:'正文',pinned:false});
@@ -69,6 +68,12 @@ test('SQL sync, account boundaries, PKCE, deletion and revocation',async t=>{
   assert.equal((await call('status',{owner:a.id},b.token)).count,0);
   const page=await call('pull',{after:0},a.token);
   assert.equal(page.items.length,10);
+  assert(!('revisions' in page));
+  const tracked=await call('pull',{after:0,progress:true},a.token);
+  assert.deepEqual(tracked.items,page.items);
+  assert.equal(tracked.revisions.length,10);
+  assert.equal(tracked.revisions.at(-1),page.after);
+  assert(tracked.revisions.every((rev,i,all)=>!i||BigInt(rev)>BigInt(all[i-1])));
   assert(!('apiKey' in page.items[0]));
   assert.equal((await call('pull',{after:page.after},a.token)).items.length,2);
   await backup(sql);
@@ -99,4 +104,321 @@ test('SQL sync, account boundaries, PKCE, deletion and revocation',async t=>{
   await call('status',{},a.token,401);
   await sql`DELETE FROM neon_auth.session WHERE id=${b.sid}`;
   await call('status',{},b.token,401);
+});
+
+test('invite use, membership, pooled capacity, delegated metering and stale devices',async t=>{
+  const {device,call,sql}=await setup(t);
+  const a=await device(),b=await device(),c=await device(),other=await device();
+  process.env.YEZHAI_VAULT_KEY_V1=randomBytes(32).toString('hex');
+  const shares={bailian:false,openai:true,dropbox:false,baidu:false};
+  const invite=(days=7,uses=1)=>call('invite',{days,uses,shares},a.web);
+  await call('invite',{days:7,uses:1},a.token,403);
+  const first=await invite();
+  assert(!JSON.stringify(await sql`SELECT * FROM yz_invite`).includes(first.token));
+  assert.deepEqual(await call('invite-preview',first),{valid:true,shares,host:'t***@example.invalid'});
+  await call('join',first,a.web,409);
+  await call('join',first,b.token,403);
+  await call('join',first,b.web);
+  await call('join',first,c.web,409);
+  assert.deepEqual(await call('invite-preview',first),{valid:false});
+  await call('invite',{days:1,uses:1},b.web,403);
+  const second=await invite(0,2);
+  const team=()=>call('team',{},a.web);
+  const [link]=(await team()).invites;
+  assert.equal(link.expires_at,null);
+  await call('cancel-invite',link,other.web,409);
+  await call('cancel-invite',link,a.web);
+  await call('join',second,c.web,409);
+  const exp=await invite();
+  await sql`UPDATE yz_invite SET expires_at=now()-interval '1 day'`;
+  await call('join',exp,c.web,409);
+  await call('join',await invite(),c.web);
+  assert.equal((await team()).members.length,2);
+  const child=await call('team',{},b.web);
+  assert.equal(child.role,'member');
+  for(const k of ['members','invites','space_mb','bytes','owner'])assert(!(k in child));
+  const data={key:'sk-test-donotreveal',policy:'openai',openaiModel:'gpt-5.4',bailianModel:'qwen',maxOutputTokens:2048};
+  await call('host',{provider:'openai',revision:null,data},a.token);
+  const {sharing:{services:connections}}=await call('connections',{},b.token);
+  assert.equal(connections.length,1);
+  assert.equal(connections[0].maxOutputTokens,4096);
+  assert(!/mask|key|reveal|clientId|appName/.test(JSON.stringify(connections)));
+  await call('config',{prefs:data},b.token);
+  await call('gateway',{provider:'dropbox',op:'list',delegated:true},b.token,403);
+  const item=()=>({id:randomUUID(),time:1,question:'private',answer:'a'.repeat(280000)});
+  const push=(actor,items,status)=>call('push',{items},actor.token,status);
+  const currentVersion=async()=>(await team()).members.find(m=>m.id===b.id).version;
+  const limits={id:b.id,version:await currentVersion(),daily:1,monthly:10000,output:1024,model:'gpt-5.4',space_mb:1,paused:false};
+  await call('member',limits,other.web,409);
+  await call('member',limits,b.web,403);
+  await call('member',limits,a.web);
+  await call('pool',{space_mb:1},a.web);
+  const saved=[item(),item()];
+  await push(b,saved);
+  await push(c,[item(),item()],413);
+  assert.equal((await call('pull',{after:0},c.token)).items.length,0);
+  assert.equal((await call('pull',{after:0,owner:b.id},a.token)).items.length,0);
+  await call('pool',{space_mb:2},a.web);
+  await push(b,[item(),item()],413);
+  await push(c,[item(),item()]);
+  const note=revise({id:randomUUID(),title:'测试',text:'私有便签',pinned:false});
+  await call('notes-push',{items:[note]},b.token);
+  assert.deepEqual((await call('notes-pull',{after:0},c.token)).items,[]);
+  const query=async()=>({...((await call('connections',{},b.token)).sharing.services[0]),delegated:true,model:'gpt-5.4',
+    op:'ask',question:'hello',history:[]});
+  const ask=await query();
+  let calls=0;
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    assert.equal(url,'https://api.openai.com/v1/responses');
+    assert.equal(options.headers.Authorization,'Bearer '+data.key);
+    assert.equal(JSON.parse(options.body).max_output_tokens,1024);
+    calls++;
+    return Response.json({output:[{content:[{text:'hi'}]}],usage:{input_tokens:20,output_tokens:10}});
+  });
+  for(const invalid of [{model:'bad'},{op:'test'},{op:'models'},{revision:connections[0].revision},{maxOutputTokens:1025}])
+    await call('gateway',{...ask,...invalid},b.token,403);
+  await call('gateway',{...ask,question:'X'.repeat(10000)},b.token,429);
+  assert.match(await call('gateway',ask,b.token),/"done":true/);
+  await call('gateway',ask,b.token,429);
+  assert.equal(calls,1);
+  const usage=(await team()).members.find(m=>m.id===b.id);
+  assert.deepEqual([usage.today,usage.input,usage.generated,usage.reserved],[1,20,10,0]);
+  assert(usage.usd>0);
+  await call('member',{...limits,version:await currentVersion(),paused:true},a.web);
+  assert.equal((await call('connections',{},b.token)).sharing.services.length,0);
+  await call('gateway',ask,b.token,403);
+  await push(b,[item()],403);
+  await call('member',{...limits,version:await currentVersion(),space_mb:0},a.web);
+  await push(b,[{id:saved[0].id,deleted:true}]);
+  await call('recover',{id:saved[0].id},b.web,413);
+  await call('remove-member',{id:b.id,version:await currentVersion()},other.web,409);
+  await call('remove-member',{id:b.id,version:await currentVersion()},a.web);
+  await call('gateway',ask,b.token,403);
+  assert.equal((await call('status',{},b.token)).count,1);
+  assert.equal((await call('connections',{},b.token)).connections.length,0);
+});
+
+test('only one simultaneous join can redeem the final seat, no cycles or multi-parent links',async t=>{
+  const {call,device,sql}=await setup(t);
+  const owner=await device(),b=await device(),c=await device(),d=await device();
+  const create=who=>call('invite',{days:7,uses:1},who.web);
+  const link=await create(owner);
+  const redeem=async who=>{
+    const req=new Request('https://local.test/api/cloud/join',{method:'POST',body:JSON.stringify(link),
+      headers:{'Content-Type':'application/json',Origin:'https://local.test'}});
+    return (await handle(req,'join',sql,async()=>who.web)).status;
+  };
+  assert.deepEqual((await Promise.all([redeem(b),redeem(c)])).sort(),[200,409]);
+  const [{member}]=await sql`SELECT member FROM yz_member`;
+  const winner=member===b.id?b:c;
+  const next=await create(d);
+  await call('join',next,owner.web,409);
+  await call('join',next,winner.web,403);
+  assert.equal((await call('team',{},d.web)).invites[0].used,0);
+});
+
+test('Neon backups isolate owners, revisions and incomplete uploads',async t=>{
+  const {sql,device,call}=await setup(t);
+  const a=await device(),b=await device(),id=randomUUID();
+  const clip={id:randomUUID(),time:123,question:'Q',answer:'A'},note=revise({id:randomUUID(),title:'标题',text:'一',pinned:true,folder:'文档',position:1024});
+  const part={id,part:0,parts:2,clips:[{...clip,token:'excluded'}],notes:[]};
+  const list=auth=>call('archive-list',{},auth);
+  await call('archive-list',{},null,401);
+  await call('archive-save',{...part,clips:[{...clip,deleted:true}]},a.token,400);
+  await call('archive-save',part,a.token);
+  assert.deepEqual((await list(a.token)).manual,[]);
+  await call('archive-read',{id,part:0},a.token,400);
+  await call('archive-save',{...part,part:1,clips:[],notes:[{...note,apiKey:'excluded'}]},a.token);
+  await call('archive-save',part,a.token,409);
+  assert.equal((await list(a.token)).manual[0].notes,1);
+  assert.deepEqual((await list(b.token)).manual,[]);
+  await call('archive-read',{id,part:0},b.token,400);
+  assert.deepEqual(await call('archive-read',{id,part:0},a.token),{clips:[clip],notes:[]});
+  assert.deepEqual(await call('archive-read',{id,part:1},a.token),{clips:[],notes:[note]});
+  await call('notes-push',{items:[note]},a.token);
+  await call('push',{items:[clip]},a.token);
+  await call('notes-push',{items:[note]},b.token);
+  await backup(sql);
+  const [today]=(await list(a.token)).daily;
+  assert.equal(today.notes,1);
+  assert.equal(today.clips,1);
+  assert.equal((await list(b.token)).daily[0].clips,0);
+  const read=(kind,auth,after)=>call('archive-read',{day:today.day,kind,after},auth);
+  assert.deepEqual((await read('clips',a.token)).items,[clip]);
+  assert.deepEqual((await read('clips',b.token)).items,[]);
+  const newer=revise({...note,text:'二'});
+  await call('notes-push',{items:[newer]},a.token);
+  await backup(sql);
+  assert.deepEqual((await read('notes',a.token)).items,[note]);
+  assert.deepEqual((await read('notes',a.token,note.id)).items,[]);
+  await sql`UPDATE yz_note_backup SET days=ARRAY[current_date-2],last_day=current_date-2`;
+  await backup(sql);
+  assert.deepEqual((await read('notes',a.token)).items,[newer]);
+  assert.equal((await list(b.token)).daily.length,2);
+  await call('notes-push',{items:[revise({...newer,deleted:true})]},a.token);
+  assert.deepEqual((await read('notes',a.token)).items,[newer]);
+  await sql`UPDATE yz_manual_backup SET created_at=now()-interval '31 days'`;
+  await sql`UPDATE yz_note_backup SET days=ARRAY[current_date-31],last_day=current_date-31`;
+  await backup(sql);
+  assert.deepEqual((await list(a.token)).manual,[]);
+  assert.equal((await list(a.token)).daily[0].notes,0);
+  assert.equal((await sql`SELECT * FROM yz_manual_backup`).length,0);
+});
+
+test('independent permissions, private credentials, write-only Neon mirrors and revocation',async t=>{
+  const {device,call}=await setup(t);
+  const a=await device(),b=await device();
+  process.env.YEZHAI_VAULT_KEY_V1=randomBytes(32).toString('hex');
+  const shares={bailian:false,openai:false,baidu:false,dropbox:true};
+  const prefs={policy:'openai',bailianModel:'qwen',openaiModel:'gpt-5.4-mini',maxOutputTokens:500};
+  const host=(actor,provider,data)=>call('host',{provider,data,revision:null},actor.token);
+  await host(b,'dropbox',{clientId:'personal',refresh:'personalRefresh'});
+  await host(a,'dropbox',{clientId:'inviter',refresh:'secretRefresh'});
+  await host(a,'baidu',{clientId:'secretId',token:'secretAccess',appName:'私人',expiresAt:Date.now()+900000});
+  await host(a,'openai',{...prefs,key:'sk-no-disclosure'});
+  await call('config',{prefs},a.token);
+  await call('invite',{days:7,uses:1,shares:{openai:'yes'}},a.token,400);
+  const invite=await call('invite',{days:7,uses:1,shares},a.token);
+  assert.deepEqual((await call('invite-preview',invite)).shares,shares);
+  await call('join',invite,b.web);
+  const resources=()=>call('connections',{},b.token);
+  const {sharing,connections}=await resources();
+  assert.equal(connections[0].clientId,'personal');
+  assert.deepEqual(sharing.shares,shares);
+  assert(!sharing.config);
+  assert(!/inviter|personal|secret|disclosure|refresh|clientId|mask/i.test(JSON.stringify(sharing)));
+  assert.deepEqual(sharing.services.map(c=>c.provider),['dropbox']);
+  const op={...sharing.services[0],op:'mirror',notes:false,delegated:true};
+  for(const invalid of [{op:'list'},{op:'read'},{op:'write'},{provider:'baidu'},{binding:'invalid'},{provider:'openai',op:'ask'}])
+    await call('gateway',{...op,...invalid},b.token,403);
+  const item=question=>({id:randomUUID(),time:1,question,answer:'saved'});
+  await call('push',{items:[item('owner-only')]},a.token);
+  const clip=item('own content');
+  await call('push',{items:[clip]},b.token);
+  const note=revise({id:randomUUID(),title:'笔记',text:'正文',pinned:false});
+  await call('notes-push',{items:[note]},b.token);
+  const writes=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url.endsWith('/oauth2/token'))return Response.json({access_token:'mock',expires_in:3600});
+    assert(url.endsWith('/files/upload'));
+    writes.push(JSON.parse(options.body));
+    return Response.json({ok:true});
+  });
+  await call('gateway',{...op,name:'other',data:{items:[item('forged')]}},b.token);
+  const receipt=await call('gateway',op,b.token);
+  assert.equal(receipt.after,(await call('pull',{after:0},b.token)).after);
+  await call('gateway',{...op,notes:true},b.token);
+  assert.equal(writes.length,2);
+  assert.deepEqual(writes[0].items,[clip]);
+  assert.equal(writes[1].items[0].text,'正文');
+  const team=await call('team',{},a.web);
+  await call('member',{...team.members[0],shares:{bailian:false,openai:true,baidu:true,dropbox:false}},a.web);
+  await call('gateway',op,b.token,403);
+  const next=(await resources()).sharing;
+  assert(!next.config);
+  assert.deepEqual(next.services.map(c=>c.provider).sort(),['baidu','openai']);
+  assert(!JSON.stringify(next).includes('gpt-5.4-mini'));
+  await host(b,'baidu',{clientId:'privateClient',appName:'我的',token:'privateToken',expiresAt:Date.now()+900000});
+  assert.equal((await resources()).connections.length,2);
+});
+
+test('all 16 sharing combinations, server-side AI isolation and personal credentials after switching',async t=>{
+  const {device,call}=await setup(t);
+  const owner=await device(),child=await device();
+  process.env.YEZHAI_VAULT_KEY_V1=randomBytes(32).toString('hex');
+  const prefs={policy:'prefer',bailianModel:'qwen-secret',openaiModel:'gpt-private',maxOutputTokens:700};
+  const host=(actor,provider,data)=>call('host',{provider,revision:null,data},actor.token);
+  await host(owner,'openai',{...prefs,key:'sk-owner-secretOPEN'});
+  await host(owner,'bailian',{...prefs,key:'sk-sp-owner-secretPLAN',allowed:true});
+  await host(owner,'baidu',{clientId:'ownerclient',appName:'私人盘',token:'secretAccess',expiresAt:Date.now()+900000});
+  await host(owner,'dropbox',{clientId:'ownerclient',refresh:'secretRefresh'});
+  await call('config',{prefs},owner.token);
+  await call('invite',{days:7,uses:1,shares:{ai:true}},owner.token,409);
+  const invitation=await call('invite',{days:7,uses:1,shares:{}},owner.token);
+  const keys=['bailian','openai','baidu','dropbox'];
+  assert.deepEqual((await call('invite-preview',invitation)).shares,Object.fromEntries(keys.map(k=>[k,false])));
+  await call('join',invitation,child.web);
+  const services=async()=>{
+    const {sharing}=await call('connections',{},child.token);
+    assert(!/secret|ownerclient|gpt-private|mask|私人盘|clientId|refresh|appName|PLAN|OPEN|config|prefs/.test(JSON.stringify(sharing)));
+    return sharing.services;
+  };
+  assert.deepEqual(await services(),[]);
+  const member=(await call('team',{},owner.web)).members[0];
+  const sent=[];
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    sent.push(options.headers.Authorization);
+    return Response.json({choices:[{message:{content:'hi'}}],usage:{prompt_tokens:21,completion_tokens:1}});
+  });
+  const ask={delegated:true,op:'ask',model:'qwen',question:'Hello',history:[]};
+  let stale;
+  for(let mask=0;mask<16;mask++){
+    const shares=Object.fromEntries(keys.map((k,i)=>[k,!!(mask&(1<<i))]));
+    const {version}=(await call('team',{},owner.web)).members[0];
+    await call('member',{...member,version,shares},owner.web);
+    const list=await services();
+    assert.deepEqual(list.map(s=>s.provider).sort(),keys.filter(k=>shares[k]).sort());
+    if(list.length)for(const provider of keys.filter(k=>!shares[k])){
+      const input={...ask,revision:list[0].revision,provider};
+      await call('gateway',input,child.token,403);
+    }
+    if(mask===1){
+      stale={...ask,...list[0]};
+      assert.match(await call('gateway',stale,child.token),/"done":true/);
+    }
+    if(mask===2)await call('gateway',stale,child.token,403);
+  }
+  await host(child,'bailian',{...prefs,key:'sk-sp-child-personal',allowed:true});
+  const own=(await call('connections',{},child.token)).connections[0];
+  await call('gateway',{...ask,delegated:false,provider:'bailian',revision:own.revision},child.token);
+  assert.deepEqual(sent,['Bearer sk-sp-owner-secretPLAN','Bearer sk-sp-child-personal']);
+  assert.equal((await call('team',{},owner.web)).members[0].today,1);
+});
+
+test('stale account tabs cannot re-enable revoked permissions, undo a pause or remove a new membership',async t=>{
+  const {device,call}=await setup(t);
+  const a=await device(),b=await device();
+  const join=async()=>call('join',await call('invite',{days:7,uses:1,shares:{openai:true}},a.web),b.web);
+  const read=async()=>(await call('team',{},a.web)).members[0];
+  await join();
+  const original=await read();
+  await call('member',{...original,paused:true,shares:{}},a.web);
+  await call('member',{...original,daily:200},a.web,409);
+  const current=await read();
+  assert.equal(current.paused,true);
+  assert.equal(current.shares.openai,false);
+  assert.notEqual(current.version,original.version);
+  await call('remove-member',current,a.web);
+  await join();
+  await call('remove-member',current,a.web,409);
+  assert.equal((await read()).id,b.id);
+});
+
+test('profiles and reminders are scoped to authenticated owner, stale edits fail',async t=>{
+  const {device,call}=await setup(t),a=await device(),b=await device();
+  await call('profile',{},null,401);
+  const input={nickname:'林间',avatar:5,owner:b.id};
+  const profile=await call('profile-save',input,a.token);
+  assert.equal((await call('profile',{},b.token)).nickname,null);
+  assert.equal((await call('profile',{},a.token)).nickname,input.nickname);
+  await call('profile-save',input,a.token,409);
+  await call('profile-save',{...profile,zodiac:undefined,avatar:6},a.token,400);
+  await call('profile-save',{...profile,zodiac:undefined,nickname:' '},a.token,400);
+  let saved=await call('profile-save',{...profile,nickname:'新昵称',zodiac:undefined},a.token);
+  for(const invalid of [-1,12,1.5,'2',null])await call('profile-save',{...saved,zodiac:invalid},a.token,400);
+  for(let zodiac=0;zodiac<12;zodiac++){
+    saved=await call('profile-save',{nickname:'新昵称',zodiac,version:saved.version},a.token);
+    assert.equal(saved.zodiac,zodiac);
+    assert(saved.avatar>=0 && saved.avatar<=5);
+    assert.equal((await call('profile',{},a.token)).zodiac,zodiac);
+  }
+  const legacy=await call('profile-save',{nickname:'旧版改名',avatar:saved.avatar,version:saved.version},a.token);
+  assert.equal(legacy.zodiac,11);
+  assert.equal((await call('profile',{},b.token)).zodiac,null);
+  const item=revise({id:randomUUID(),title:'跟进',text:'',pinned:false,remindAt:Date.now()+90000});
+  await call('notes-push',{items:[item]},a.token);
+  assert.deepEqual((await call('notes-pull',{after:0},a.token)).items,[item]);
+  await call('notes-push',{items:[revise({...item,remindAt:undefined})]},a.token);
+  assert.equal((await call('notes-pull',{after:0},a.token)).items[0].remindAt,undefined);
+  assert.throws(()=>revise({...item,remindAt:-1}));
 });

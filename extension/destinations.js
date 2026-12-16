@@ -7,139 +7,372 @@ export let notes;
 const providers=['cloud','dropbox','baidu'];
 const names={cloud:'页摘云',dropbox:'Dropbox',baidu:'百度网盘'};
 const bindings={};
-let vault,session,guest;
+let vault,session,guest,dropboxKey,verifySource;
+const pausedDrives=new Set();
+const sharedDrives=new Set();
+export const signedIn=()=>!!session;
 const selected={};
-const check=(type,p)=>$(type+'-'+p);
+const check=p=>$('clip-'+p);
+const changing=new Set();
+let feedbackTimer,visibleTip;
+function showSyncChange(p,on){
+  const status=$('syncFeedback');
+  const anchor=p==='baidu' && !$('baidu').hidden ? $('baiduSync') : $('syncGrid').closest('table');
+  if(status.previousElementSibling!==anchor)anchor.after(status);
+  const target=names[p]+' 收藏和记事本';
+  const hint=session?'已开启页摘云明文备份'+(sharedDrives.has(p)?'，邀请人可读取':''):bindings[p]?'已开启明文双向同步':'连接后将明文双向同步';
+  status.textContent=target+(on?'，'+hint+'。':'同步已关闭，远端副本保留。');
+  clearTimeout(feedbackTimer);
+  feedbackTimer=setTimeout(()=>{status.textContent=''},10000);
+}
+function hideTip(){
+  if(visibleTip)visibleTip.hidden=true;
+  visibleTip=null;
+}
+function syncOption(box,p){
+  const group=element('span',null,'syncOption');
+  const help=element('button','?','syncHelp');
+  help.type='button';
+  help.setAttribute('aria-label',names[p]+'同步说明');
+  const content='收藏、记事本、提醒和删除记录';
+  const tip=element('span',`开启并连接后，本库的${content}将与 ${names[p]} 明文双向同步。关闭同步会保留本机和远端副本。`,'syncTip');
+  if(session)tip.textContent=p==='cloud'?'每天自动备份已同步的内容。立刻备份可保存本机收藏和记事本，30 天内最多 30 次。备份以明文保留 30 天，不含密钥和配置。一键下载最近的备份，点击页摘云可查看历史。':
+    `开启后，${names[p]} 仅接收页摘云中的${content}，以明文备份。关闭后保留旧文件。`+(sharedDrives.has(p)?'邀请人可读取备份。':'');
+  tip.id=box.id+'-tip';
+  tip.setAttribute('role','tooltip');
+  tip.hidden=true;
+  for(const control of [box,help])control.setAttribute('aria-describedby',tip.id);
+  const show=()=>{
+    hideTip();
+    visibleTip=tip;
+    tip.hidden=false;
+    tip.classList.remove('below');
+    if(tip.getBoundingClientRect().top<$('settings').getBoundingClientRect().top)tip.classList.add('below');
+  };
+  help.onmouseenter=help.onfocus=help.onclick=show;
+  help.onmouseleave=help.onblur=()=>{if(visibleTip===tip)hideTip()};
+  group.append(box,help,tip);
+  return group;
+}
 export const enabled=(type,p)=>!!selected[type+'-'+p];
 const update=(type,p,on)=>{
   selected[type+'-'+p]=!!on;
-  check(type,p).checked=!!on;
+  syncBox(p);
+  if(type==='clip')document.dispatchEvent(new Event('clip-progress'));
   const active=providers.filter(key=>enabled('note',key)&&bindings[key]).map(key=>names[key]);
   $('noteTargets').textContent=active.length?active.join(' · '):'仅本机';
   $('noteSync').disabled=!active.length;
 };
-export function connection(p,binding,sync){
-  bindings[p]=binding;
-  check('note',p).disabled=!binding;
-  if(p!=='dropbox'){
-    check('clip',p).disabled=!binding;
-    update('clip',p,sync);
+const reconnect=new Set();
+let connectionsUnavailable=false;
+export function clipTargets(){
+  const targets=[];
+  for(const provider of providers){
+    const binding=bindings[provider];
+    if(reconnect.has(provider)||(provider==='cloud'&&session&&!enabled('clip',provider)))
+      targets.push({provider,label:names[provider]+'（需重新授权）'});
+    else if(binding&&enabled('clip',provider))targets.push({provider,binding,label:names[provider]});
   }
-  update('note',p,binding && selected['grant-'+p]===binding);
-  $(p+'Link').textContent=binding?'已连接':p==='cloud'?'登录':'去授权';
+  if(connectionsUnavailable)targets.push({label:'网盘设置待确认，请刷新侧栏'});
+  return targets;
 }
-export async function prepareSync(local,login,anonymous,drives){
+function syncBox(p){
+  const box=check(p),clip=enabled('clip',p),note=enabled('note',p);
+  const partial=!!bindings[p] && clip!==note && p!=='cloud'&&!pausedDrives.has(p);
+  box.disabled=!bindings[p]||p==='cloud'||pausedDrives.has(p)||changing.has(p);
+  if(changing.has(p))return;
+  box.indeterminate=partial;
+  box.checked=!!bindings[p]&&clip&&note;
+  const legacy=$(p+'Partial');
+  legacy.hidden=!partial;
+  if(partial)legacy.firstChild.textContent=(clip?'仅收藏':'仅记事本')+' · 勾选后同步两项';
+  legacy.lastChild.disabled=changing.has(p);
+}
+export function connection(p,binding,sync,expired=false){
+  if(expired && (p!=='dropbox'||enabled('clip',p)||reconnect.has(p)))reconnect.add(p);
+  else reconnect.delete(p);
+  bindings[p]=binding;
+  if(session&&p==='dropbox'){
+    const key=binding?'clip-dropbox:'+binding:null;
+    if(dropboxKey!==key){
+      dropboxKey=key;
+      update('clip',p,false);
+    }
+  }
+  if(p!=='dropbox')update('clip',p,sync);
+  update('note',p,binding && selected['grant-'+p]===binding);
+  if(pausedDrives.has(p)){
+    update('clip',p,false);
+    $(p+'Link').textContent='待确认';
+    return;
+  }
+  $(p+'Link').textContent=sharedDrives.has(p)?'邀请人':binding?'已连接':p==='cloud'?'登录':'去授权';
+}
+export async function resetGuestDropbox(binding){
+  await vault.commitDrive('dropbox',binding,false);
+  selected['grant-dropbox']=null;
+  update('clip','dropbox',false);
+  update('note','dropbox',false);
+}
+let baiduChange;
+export function registerBaiduChange(fn){baiduChange=fn}
+export async function setDrive(p,on){
+  const binding=bindings[p];
+  if(check(p).disabled||!binding)return;
+  changing.add(p);
+  syncBox(p);
+  try{
+    if(session)await verifySource();
+    if(p==='baidu')await baiduChange(on,binding);
+    else await vault.commitDrive(p,binding,on);
+    if(binding!==bindings[p])return;
+    selected['grant-'+p]=on?binding:null;
+    update('clip',p,on);
+    update('note',p,on);
+    showSyncChange(p,on);
+    if(p==='baidu')document.dispatchEvent(new Event('baidu-options'));
+  }catch(err){handle(err)}
+  finally{
+    changing.delete(p);
+    syncBox(p);
+    if(!changing.size&&syncAfterChange)syncAll();
+  }
+}
+let requestSync,syncAfterChange=false;
+export function syncAll(){
+  syncAfterChange=changing.size>0;
+  if(!syncAfterChange)requestSync?.(true);
+}
+export function scheduleSync(account,dropbox,baidu,refreshClips){
+  const interval=10*60*1000;
+  const channel=new BroadcastChannel('yezhai-sync-'+vault.owner);
+  channel.onmessage=()=>{
+    refreshClips().catch(handle);
+    notifyNotes();
+    document.dispatchEvent(new Event('sync-complete'));
+  };
+  let timer,active=false,manualQueued=false,initial=true;
+  requestSync=async(manual=false)=>{
+    if(active){if(manual)manualQueued=true;return}
+    active=true;
+    clearTimeout(timer);
+    let delay=interval;
+    try{
+      // One deadline across panels. Reopening or reconnecting cannot bypass it.
+      await navigator.locks.request('yezhai-cycle-'+vault.owner,async()=>{
+        if(!session&&!providers.some(p=>enabled('clip',p)||enabled('note',p)))return;
+        const now=Date.now(),last=await vault.get('lastSyncCheck');
+        if(!manual&&last&&Math.abs(now-last)<interval){
+          delay=interval-Math.max(0,now-last);
+          if(initial&&account)await account.refresh();
+          return;
+        }
+        if(session)await verifySource();
+        if(!navigator.onLine){
+          if(manual)toast('当前离线，数据已保存在本机');
+          return;
+        }
+        await vault.put('lastSyncCheck',now);
+        if(account){
+          const results=await Promise.all([account.syncAccount(),cloudNotes()]);
+          if(!results.every(Boolean))return;
+        }
+        await Promise.all([dropbox(),baidu()]);
+        channel.postMessage('complete');
+        delay=Math.max(1000,interval-(Date.now()-now));
+      });
+    }catch(error){
+      if(manual)toast(error.message||'同步未完成，数据已保存在本机。');
+    }finally{
+      active=false;
+      initial=false;
+      if(manualQueued){manualQueued=false;requestSync(true)}
+      else timer=setTimeout(requestSync,delay);
+    }
+  };
+  window.addEventListener('online',()=>requestSync());
+  requestSync();
+}
+export async function prepareSync(local,login,anonymous,drives,config){
+  connectionsUnavailable=!!config.connectionsUnavailable;
+  verifySource=config.verifySource;
+  for(const p of config.pausedDrives||[])pausedDrives.add(p);
   vault=local;session=login;guest=anonymous;
   notes=await openStore(local.owner,true);
+  dropboxKey='clip-dropbox';
+  if(session){
+    names.cloud='页摘云（Neon）';
+    if(!await local.get('cloudEnabled'))await local.put('cloudEnabled',true);
+    if(await local.get('grant-cloud')!==session.id)await local.put('grant-cloud',session.id);
+    for(const [key,drive] of Object.entries(drives))if(drive?.shared)sharedDrives.add(key);
+    const account=drives.dropbox?.account;
+    dropboxKey=account?'clip-dropbox:'+account:null;
+    // Legacy consent was device-wide. Preserve it only for the drive that received a backup.
+    if(account&&!drives.dropbox.shared&&await vault.get('clip-dropbox')===true){
+      if(await vault.get('neon:dropbox:'+account+':clips')&&await vault.get(dropboxKey)==null)
+        await vault.put(dropboxKey,true);
+      await vault.put('clip-dropbox',false);
+    }
+    const section=$('destinations');
+    section.querySelector('h2').textContent='同步与备份';
+    section.querySelector('p').textContent='收藏和记事本先存本机。侧栏打开时约每 10 分钟检查并同步变更，点击一键同步可立即更新。';
+    section.querySelector('p:last-child').textContent='备份为明文，网盘持有人可读取。关闭会保留旧文件。备份选择按账号和设备保存。';
+  }
+  const feedback=element('p');
+  feedback.id='syncFeedback';
+  feedback.setAttribute('role','status');
+  $('syncGrid').closest('table').after(feedback);
+  document.addEventListener('keydown',e=>{if(e.key==='Escape')hideTip()});
   for(const p of providers){
-    const row=element('tr'),name=element('td',names[p]),report=element('small');
+    const row=element('tr'),name=element('td'),report=element('small');
+    if(p==='cloud'&&session){
+      const toggle=element('button',names[p]);
+      toggle.id='backupToggle';
+      toggle.title='查看历史备份与恢复';
+      name.append(toggle);
+    }else name.textContent=names[p];
     report.id=p+'Report';
     name.append(report);
     row.append(name);
-    for(const [type,label] of [['clip','收藏'],['note','便签']]){
-      const box=element('input'),cell=element('td');
-      box.type='checkbox';box.id=type+'-'+p;
-      box.setAttribute('aria-label',names[p]+'同步'+label);
-      cell.append(box);row.append(cell);
-    }
+    const box=element('input'),cell=element('td');
+    box.type='checkbox';box.id='clip-'+p;
+    box.setAttribute('aria-label',names[p]+'同步收藏和记事本');
+    box.onchange=()=>setDrive(p,box.checked);
+    cell.append(syncOption(box,p));row.append(cell);
+    const partial=element('div',null,'partialSync'),stop=element('button','关闭');
+    partial.id=p+'Partial';
+    partial.hidden=true;
+    stop.onclick=()=>setDrive(p,false);
+    partial.append(element('span'),stop);
+    name.append(partial);
     const button=element('button'),link=element('td');
     button.id=p+'Link';
     link.append(button);row.append(link);
     $('syncGrid').append(row);
   }
-  update('clip','dropbox',(await vault.get('clip-dropbox'))!==false);
+  update('clip','dropbox',drives.dropbox&&dropboxKey?((await vault.get(dropboxKey))??!session):false);
   for(const p of providers){
     selected['grant-'+p]=await vault.get('grant-'+p);
-    check('note',p).onchange=async e=>{
-      const on=e.target.checked;
-      if(on&&!confirm('将此库便签与'+names[p]+'双向合并？内容为明文，关闭同步仍会保留远端文件。')){
-        e.target.checked=false;return;
-      }
-      const value=on?bindings[p]:null;
-      try{
-        await vault.put('grant-'+p,value);
-        selected['grant-'+p]=value;
-        update('note',p,on);
-        if(on)triggerNotes();
-        else if(p==='cloud')syncStatus(p,'');
-      }catch(err){e.target.checked=!on;handle(err)}
-    };
     $(p+'Link').onclick=()=>p==='cloud'?(session?$('accountTab'):$('signIn')).click():$(p==='dropbox'?'cloudTab':'baiduTab').click();
   }
   connection('cloud',session?.id,!!session && await local.get('cloudEnabled'));
   connection('dropbox',drives.dropbox?.account);
   connection('baidu',drives.baidu?.binding,drives.baidu?.sync);
-  for(const p of ['cloud','baidu']){
-    check('clip',p).onchange=e=>{
-      e.target.checked=enabled('clip',p);
-      const button=$(p==='cloud'?'toggleCloud':'baiduSync');
-      if(button.matches(':disabled'))return toast('正在连接，请稍后再试。');
-      button.click();
-    };
-  }
-  check('clip','dropbox').onchange=async e=>{
-    const on=e.target.checked;
-    if(on && !confirm('连接 Dropbox 后，以明文双向同步本库收藏和删除记录？')){e.target.checked=false;return}
-    try{
-      await vault.put('clip-dropbox',on);
-      update('clip','dropbox',on);
-      document.dispatchEvent(new Event('drive-sync'));
-    }catch(err){e.target.checked=!on;handle(err)}
-  };
-  $('noteSync').onclick=()=>{triggerNotes();toast('已请求同步，点击同步位置查看进度')};
-  $('syncAll').onclick=()=>{
-    document.dispatchEvent(new Event('cloud-sync'));
-    triggerNotes();
+  $('noteSync').onclick=$('syncAll').onclick=()=>{
+    syncAll();
+    toast('已请求同步收藏和记事本');
   };
   $('noteSettings').onclick=$('librarySettings').onclick=()=>{
-    $('accountButton').click();
+    document.dispatchEvent(new Event('open-account'));
     $('destinations').scrollIntoView({block:'start'});
   };
-  window.addEventListener('online',cloudNotes);
-  setInterval(cloudNotes,300000);
+}
+const cloudState={};
+export function reportCloud(type,state){
+  cloudState[type]=state;
+  const states=Object.values(cloudState);
+  if(states.includes('failed'))syncStatus('cloud','部分内容未同步，请检查网络和登录状态。',true);
+  else if(states.includes('busy'))syncStatus('cloud','同步中…');
+  else if(cloudState.clip==='ok'&&cloudState.note==='ok')syncStatus('cloud','已同步 · '+new Date().toLocaleTimeString('zh-CN'));
+}
+export async function recordSync(store,key='lastSync'){
+  await store.put(key,Date.now());
+  document.dispatchEvent(new Event('sync-complete'));
 }
 export function syncStatus(p,text,error=false){
   const status=$(p+'Report');
   status.textContent=text;
   status.dataset.state=error?'error':'';
 }
-export function triggerNotes(){
-  cloudNotes();
-  document.dispatchEvent(new Event('drive-sync'));
-}
 function notifyNotes(){
   document.dispatchEvent(new Event('notes-changed'));
 }
-let busy=false,again=false;
-export async function cloudNotes(){
-  if(!session || !enabled('note','cloud'))return;
-  if(busy){again=true;return}
-  busy=true;
-  syncStatus('cloud','正在同步便签…');
+async function cloudNotes(){
+  if(!session || !enabled('note','cloud'))return false;
+  reportCloud('note','busy');
   try{
     await navigator.locks.request('yz-notes-'+session.id,async()=>{
       const call=async(action,body)=>{
-        if((await guest.read('session'))?.token!==session.token || await vault.get('grant-cloud')!==session.id)throw Error('便签同步已暂停。');
+        if((await guest.read('session'))?.token!==session.token || await vault.get('grant-cloud')!==session.id)throw Error('记事本同步已暂停。');
         return request(session.token,'notes-'+action,body);
       };
-      await syncCloud(notes,call,true);
+      if(await syncCloud(notes,call,true))notifyNotes();
+      await recordSync(notes);
     });
-    syncStatus('cloud','便签已同步 · '+new Date().toLocaleTimeString('zh-CN'));
-  }catch(e){syncStatus('cloud','便签同步失败，请检查网络和登录状态。',true)}
-  finally{busy=false;notifyNotes();if(again){again=false;cloudNotes()}}
+    reportCloud('note','ok');
+    return true;
+  }catch{reportCloud('note','failed');return false}
 }
-export async function syncSelected(provider,remote,binding,clips){
-  let changed=false,failed;
+async function verifyLogin(){
+  await verifySource();
+}
+export async function snapshotSource(){
+  if(!session)return vault;
+  const clips=[];
+  let after=0;
+  for(;;){
+    await verifyLogin();
+    const page=await request(session.token,'pull',{after});
+    clips.push(...page.items.filter(item=>!item.deleted));
+    if(!page.more)return {clips:async()=>clips};
+    after=page.after;
+  }
+}
+async function backupNeon(provider,connect,binding,isNote){
+  const key='neon:'+provider+':'+binding+':'+(isNote?'notes':'clips');
+  let after=await vault.get(key)||0;
+  const target=(await (isNote?notes:vault).get('cloudProgress'))?.after||0;
+  if(BigInt(after)>=BigInt(target))return;
+  const remote=await connect();
+  const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(session.id));
+  const scope=Array.from(new Uint8Array(digest).slice(0,12),b=>b.toString(16).padStart(2,'0')).join('');
+  const prefix=(isNote?'yez-notes-v1-':'yez-v2-')+scope+'-';
+  const format=isNote?'yezhai-notes-v1':'yezhai-sync-v2';
+  for(;;){
+    await verifyLogin();
+    if(isNote&&await vault.get('grant-'+provider)!==binding)return;
+    if(!isNote&&provider==='dropbox'&&(dropboxKey!=='clip-dropbox:'+binding||!await vault.get(dropboxKey)))return;
+    if(!isNote&&provider==='baidu'&&remote.mirror&&!(await vault.get('drive:'+binding))?.sync)return;
+    if(remote.mirror){
+      const receipt=await remote.mirror(isNote);
+      if(!isNote && receipt.after!=null)await vault.put(key,receipt.after);
+      // Shared note mirrors acknowledge the complete stream but return no cursor.
+      if(!receipt.more){
+        if(isNote)await vault.put(key,target);
+        return;
+      }
+      continue;
+    }
+    const page=await request(session.token,isNote?'notes-pull':'pull',{after});
+    if(page.items.length){
+      await verifyLogin();
+      await remote.write(prefix+crypto.randomUUID()+'.json',{format,scope,items:page.items});
+      await vault.put(key,page.after);
+    }
+    if(!page.more)return;
+    after=page.after;
+  }
+}
+export async function syncSelected(provider,connect,binding,clips){
+  let remote;
+  const drive=()=>remote??=connect();
+  if(session){
+    if(clips)await backupNeon(provider,drive,binding,false);
+    if(enabled('note',provider))await backupNeon(provider,drive,binding,true);
+    return false;
+  }
+  let changed=false,failed,completed=false;
   if(clips && (provider!=='dropbox'||await vault.get('clip-dropbox')!==false)){
-    try{changed=await syncDrive(vault,remote,provider+'-'+binding)}
+    try{changed=await syncDrive(vault,await drive(),provider+'-'+binding);completed=true}
     catch(e){failed=e}
   }
   if(enabled('note',provider) && binding && await vault.get('grant-'+provider)===binding){
-    if(await syncDrive(notes,remote,provider+'-'+binding)){
+    if(await syncDrive(notes,await drive(),provider+'-'+binding)){
       notifyNotes();
-      cloudNotes();
     }
+    completed=true;
   }
   if(failed)throw failed;
+  if(completed)await recordSync(vault,'lastDriveSync');
   return changed;
 }

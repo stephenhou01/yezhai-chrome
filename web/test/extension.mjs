@@ -1,7 +1,7 @@
 import {chromium} from 'playwright';
 import {resolve} from 'node:path';
 import assert from 'node:assert/strict';
-const dir=resolve('../extension');
+const dir=resolve(process.env.EXTENSION_DIR||'../extension');
 const ctx=await chromium.launchPersistentContext('',{headless:true,channel:'chromium',executablePath:process.env.CHROME,
   args:['--disable-extensions-except='+dir,'--load-extension='+dir]});
 try{
@@ -27,7 +27,7 @@ let received=0;
 await p.route('https://yezhai-chrome.vercel.app/api/cloud/**',async r=>{
   const action=r.request().url().split('/').pop();
   if(action==='push')received+=r.request().postDataJSON().items.length;
-  const json=action==='status'?{id,count:received}:action==='pull'?{items:[],after:0,more:false}:{ok:true};
+  const json=action==='status'?{id,count:received}:['pull','notes-pull'].includes(action)?{items:[],after:0,more:false}:{ok:true};
   await r.fulfill({json});
 });
 await p.evaluate(async id=>{
@@ -36,15 +36,18 @@ await p.evaluate(async id=>{
 },id);
 await p.reload();
 await p.click('[data-view=library]');
-await p.getByText('还没有收藏',{exact:false}).or(p.getByText('在这里查看',{exact:false})).first().waitFor();
+await p.locator('#results').getByText(/选中网页文字/).waitFor();
 await p.click('#accountButton');
-await p.waitForSelector('#toggleCloud:enabled');
+await p.waitForSelector('#clip-cloud:checked:disabled');
 await p.screenshot({path:'/tmp/yezhai-logged.png'});
 assert.equal(received,0);
 p.on('dialog',d=>d.accept());
 await p.click('#importGuest');
 await p.getByText('游客收藏已合并。').waitFor();
-await p.click('#toggleCloud');
+assert.equal(received,0);
+const uploaded=p.waitForResponse(r=>r.url().endsWith('/api/cloud/push')&&r.ok());
+await p.click('#syncAll');
+await uploaded;
 await p.getByText('已同步 · ',{exact:false}).first().waitFor();
 assert.equal(received,1);
 await p.click('#signOut');

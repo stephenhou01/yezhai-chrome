@@ -16,6 +16,7 @@ test('daily alarm survives wake, startup and repeat panel opens, allows manual c
     notifications:{clear(){},onClicked:event(),onButtonClicked:event()}};
   t.after(()=>delete globalThis.chrome);
   t.mock.method(Date,'now',()=>now);
+  t.mock.method(globalThis,'setTimeout',fn=>queueMicrotask(fn));
   t.mock.method(globalThis,'fetch',async url=>{
     if(url.startsWith('chrome-extension:'))throw new Error('unbound');
     requests++;
@@ -48,12 +49,13 @@ test('daily alarm survives wake, startup and repeat panel opens, allows manual c
   now+=day;
   alarms.onAlarm.fire(alarm);
   await tick();
-  assert.equal(requests,4);
+  assert.equal(requests,10);
+  assert.equal(state.checkedAt,now-day);
   assert.equal(alarm.scheduledTime,now+3600000);
   offline=false;
   now=alarm.scheduledTime;
   runtime.onStartup.fire();
   await tick();
-  assert.equal(requests,5);
+  assert.equal(requests,11);
   assert.equal(alarm.scheduledTime,now+day);
 });

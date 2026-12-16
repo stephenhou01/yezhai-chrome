@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { authorize, testBaidu, upload, uploadTestFile } from '../extension/baidu.js';
+import { authorize, baiduDrive, testBaidu, upload, uploadTestFile } from '../extension/baidu.js';
 import { snapshot, readSnapshot, missingClips, EmptyLibraryError } from '../extension/snapshot.js';
 import { md5 } from '../extension/md5.js';
 import { defaults, testProvider } from '../extension/ai.js';
@@ -10,6 +10,84 @@ import { dropbox } from '../extension/dropbox.js';
 const ai = {...defaults, openaiKey:'sk-test', bailianKey:'sk-sp-test', allowed:true};
 const auth = {token:'mocktoken', appName:'阅读 备份', expiresAt:Date.now()+60000};
 const hash = buffer => createHash('md5').update(buffer).digest('hex');
+
+test('Baidu reads PCS download links without disclosing credentials to CDN nodes', async t=>{
+  const body=Buffer.from('{"items":[]}');
+  const file={name:'sync.json',fs_id:123,size:body.length,md5:hash(body)};
+  const remote=baiduDrive(auth);
+  let dlink,location;
+  const downloads=[];
+  t.mock.method(globalThis,'fetch',async (input,opts)=>{
+    const url=new URL(input);
+    if(url.searchParams.get('method')==='filemetas'){
+      return Response.json({errno:0,list:[{path:'/apps/'+auth.appName+'/'+file.name,dlink}]});
+    }
+    assert.equal(url.protocol,'https:');
+    assert.equal(opts.credentials,'omit');
+    assert.equal(opts.redirect,'manual');
+    downloads.push(url);
+    if(location && url.hostname==='d.pcs.baidu.com')return new Response(null,{status:302,headers:{location}});
+    return new Response(body);
+  });
+  for(const base of ['https://d.pcs.baidu.com','https://pan.baidu.com','http://d.pcs.baidu.com']){
+    dlink=base+'/file/test?sign=a%2Fb%2Bc~d';
+    assert.deepEqual(await remote.read(file),{items:[]});
+    const url=downloads.pop();
+    assert.equal(url.searchParams.get('access_token'),auth.token);
+    assert(url.search.includes('sign=a%2Fb%2Bc~d'));
+  }
+  const cdn='https://bj01.baidupcs.com/file/test?sign=abc';
+  location=cdn;
+  await remote.read(file);
+  assert.deepEqual(downloads.map(u=>u.hostname),['d.pcs.baidu.com','bj01.baidupcs.com']);
+  assert.equal(downloads.pop().href,cdn);
+  downloads.length=0;
+  dlink=cdn;
+  await remote.read(file);
+  assert.equal(downloads.pop().href,cdn);
+  await assert.rejects(remote.read({...file,md5:'bad'}),/文件校验失败/);
+  downloads.length=0;
+  for(const invalid of ['https://d.pcs.baidu.com.example.invalid/', 'https://user@pan.baidu.com/',
+    'https://pan.baidu.com:444/', 'https://other.baidu.com/', 'file:///tmp/file', 'invalid']){
+    dlink=invalid;
+    await assert.rejects(remote.read(file),/下载地址校验失败/);
+  }
+  assert.equal(downloads.length,0);
+  dlink='https://d.pcs.baidu.com/file/test';
+  location='https://cdn.baidupcs.com.evil.invalid/';
+  await assert.rejects(remote.read(file),/下载跳转地址无效/);
+  assert.equal(downloads.length,1);
+});
+
+test('Baidu retries unrecognized links using only a verified sync file and the fixed PCS endpoint',async t=>{
+  const body=Buffer.from('{"items":[]}');
+  const file={name:'yez-v2-'+'a'.repeat(24)+'-'+crypto.randomUUID()+'.json',fs_id:92,size:body.length,md5:hash(body)};
+  const path='/apps/'+auth.appName+'/'+file.name;
+  const metadata={path,fs_id:file.fs_id,size:file.size,dlink:'https://unknown.invalid/path?secret=private'};
+  const remote=baiduDrive(auth);
+  let response,requests=0;
+  t.mock.method(globalThis,'fetch',async (input,options)=>{
+    const url=new URL(input);
+    if(url.searchParams.get('method')==='filemetas')return Response.json({errno:0,list:[metadata]});
+    requests++;
+    assert.equal(url.origin+url.pathname,'https://d.pcs.baidu.com/rest/2.0/pcs/file');
+    assert.deepEqual(Object.fromEntries(url.searchParams),{method:'download',path,access_token:auth.token});
+    assert.equal(options.redirect,'manual');
+    return response??new Response(body);
+  });
+  assert.deepEqual(await remote.read(file),{items:[]});
+  delete metadata.dlink;
+  assert.deepEqual(await remote.read(file),{items:[]});
+  response=Response.json({error_code:31045,error_msg:'private'},{status:403});
+  await assert.rejects(remote.read(file),e=>/备用下载.*31045/.test(e.message)&&!/private|mocktoken/.test(e.message));
+  response=new Response(body);
+  await assert.rejects(remote.read({...file,md5:'invalid'}),/文件校验失败/);
+  for(const patch of [{fs_id:123},{size:2},{path:path+'x'}]){
+    Object.assign(metadata,{fs_id:file.fs_id,path,size:file.size},patch);
+    await assert.rejects(remote.read(file),/文件信息/);
+  }
+  assert.equal(requests,4);
+});
 
 test('AI checks honor policy, validate keys and never send page data or a generation request to OpenAI', async t => {
   const calls = [];

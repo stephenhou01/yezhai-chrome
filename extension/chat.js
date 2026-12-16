@@ -1,12 +1,14 @@
 import { $, all, action, element, decorate, handle, copy, toast, warn } from './ui.js';
-import { getQuote, getShot, getPage, pageText, shareURL } from './source.js';
-import { ask, names, promptFor, checkProvider } from './ai.js';
+import { getQuote, getShot, getPage, pageText, shareURL, pastedImage } from './source.js';
+import { ask, names, promptFor, checkProvider, aiRoute, AnswerConnectionError } from './ai.js';
+import {clipSize} from './clip-text.js';
 import { saveClip } from './library.js';
 import {usageLabel} from './usage.js';
 import {commands} from './commands.js';
 
-const labels = {quote:'划词', shot:'截图', page:'网址'};
-const examples = {quote:'请解释这段文字。',shot:'请解释截图中的内容。',page:'请概括这篇网页的核心内容。'};
+const labels = {quote:'划词', shot:'截图', page:'网址',paste:'粘贴的图片',element:'元素截图',region:'区域截图'};
+const labelFor = item => labels[item.kind] || labels[item.type];
+const examples = {quote:'请解释这段文字。',shot:'请解释图片中的内容。',page:'请概括这篇网页的核心内容。'};
 let app, source, pending, active, busy = false, history = [], recentProvider, manual;
 
 export function setupChat(bindings) {
@@ -16,7 +18,7 @@ export function setupChat(bindings) {
 function modelHint() {
   const provider = $('provider').value;
   const paid = provider === 'openai';
-  const label = paid ? (app.config.policy === 'prefer' ? '本次按量付费' : '每次按量付费') : 'Token Plan';
+  const label = app.config.sharedProviders?.includes(provider)?'使用邀请人额度':paid ? (app.config.policy === 'prefer' ? '本次按量付费' : '每次按量付费') : 'Token Plan';
   $('modelHint').classList.toggle('paid',paid);
   $('modelHint').textContent = `${app.config[provider + 'Model']} · ${label}`;
   $('send').title = paid ? '使用 OpenAI 发送（付费）' : '使用百炼发送';
@@ -32,22 +34,27 @@ function display() {
   const hasMessages = $('messages').childElementCount > 0;
   $('welcome').hidden = hasMessages || !!source;
   $('session').hidden = !hasMessages && !source;
-  $('sessionTitle').textContent = source ? '基于' + labels[source.type] + '提问' : '当前对话';
+  $('sessionTitle').textContent = source ? '基于' + labelFor(source) + '提问' : '当前对话';
   $('attachment').hidden = !source;
   $('suggestions').hidden = !source;
-  $('prompt').placeholder = source ? '想问什么？也可以直接发送…' : '输入问题，Enter 发送…';
+  $('prompt').placeholder = source ? '想问什么？也可以直接发送…' : '输入问题或粘贴图片，Enter 发送…';
   $('shot').removeAttribute('src');
   $('shot').hidden = !source?.image;
   $('shot').classList.remove('large');
   if (source?.image) $('shot').src = source.image;
-  $('sourceName').textContent = source ? labels[source.type] + (source.type === 'page' && source.title ? ' · ' + source.title : '') : '';
+  $('sourceName').textContent = source ? labelFor(source) + (source.type === 'page' && source.title ? ' · ' + source.title : '') : '';
   $('preview').textContent = source?.type === 'quote' ? source.text : source?.type === 'page' ? source.url : '';
   $('includePage').hidden = source?.type !== 'page';
   $('includeText').checked = source?.type === 'page' && Boolean(source.text);
   $('excerpt').hidden = !$('includeText').checked;
   $('pageText').textContent = $('excerpt').hidden ? '' : source.text;
 }
+function clearRetry(){ $('retryAnswer')?.remove(); }
+$('prompt').addEventListener('input',clearRetry);
+$('provider').addEventListener('change',clearRetry);
+$('configure').addEventListener('submit',clearRetry);
 function attach(value) {
+  clearRetry();
   source = value;
   history = [];
   display();
@@ -68,6 +75,18 @@ function setBusy(value) {
 }
 $('remove').onclick = () => attach(null);
 $('shot').onclick = () => $('shot').classList.toggle('large');
+$('prompt').addEventListener('paste',async event=>{
+  const files=Array.from(event.clipboardData?.files || []).filter(f=>f.type.startsWith('image/'));
+  if (!files.length) return;
+  event.preventDefault();
+  if (busy) return;
+  setBusy(true);
+  try {
+    attach(await pastedImage(files[0]));
+    if (files.length>1) toast('每次可附一张图片，已添加第一张。');
+  } catch (error) { toast(error.message); }
+  finally { setBusy(false); $('prompt').focus(); }
+});
 $('reset').onclick = () => {
   $('prompt').value = '';
   $('messages').replaceChildren();
@@ -80,16 +99,24 @@ export async function useCommand(id){
   const item=items.find(c=>c.id===id);
   if(!item||busy||!reference||reference!==source)return;
   if($('prompt').value.trim()&&!confirm('替换当前未发送的问题？'))return;
+  clearRetry();
   $('prompt').value = item.prompt;
   $('prompt').focus();
   if(direct)await send();
 }
+let picker;
+$('cancelCapture').onclick=()=>picker?.abort();
+window.addEventListener('keydown',e=>{
+  if (picker && e.key==='Escape') { e.preventDefault(); picker.abort(); }
+});
+window.addEventListener('pagehide',()=>picker?.abort());
 for (const node of all('[data-source]')) node.onclick = async () => {
   const type = node.dataset.source;
   setBusy(true);
   $('captureHint').hidden = type !== 'shot';
+  if (type==='shot') picker=new AbortController();
   try {
-    const item = await ({quote:getQuote,shot:getShot,page:getPage})[type]();
+    const item = type==='shot' ? await getShot(picker.signal) : await (type==='quote'?getQuote:getPage)();
     if (item) {
       if (type === 'page') {
         try { item.text = await pageText(item); }
@@ -97,8 +124,13 @@ for (const node of all('[data-source]')) node.onclick = async () => {
       }
       attach(item);
     }
-  } catch (e) { handle(e); }
-  finally { $('captureHint').hidden = true; setBusy(false); }
+  } catch (e) { if (!picker?.signal.aborted) handle(e); }
+  finally {
+    picker=null;
+    $('captureHint').hidden=true;
+    setBusy(false);
+    $('prompt').focus();
+  }
 };
 $('includeText').onchange = async () => {
   setBusy(true);
@@ -111,9 +143,10 @@ $('includeText').onchange = async () => {
 
 function scrollToEnd() { $('reader').scrollTop = $('reader').scrollHeight; }
 function begin(question, reference, model) {
+  clearRetry();
   const bubble = element('div',null,'question');
   if (reference) {
-    let title = labels[reference.type];
+    let title = labelFor(reference);
     if (reference.type === 'quote') title += ' · ' + reference.text.slice(0,70);
     if (reference.type === 'page') title += (reference.text ? '与正文 · ' : ' · ') + reference.url;
     bubble.append(element('small',title));
@@ -147,6 +180,9 @@ function complete({question, reference, model, answer, node}) {
     }).catch(handle);
   });
   actions.append(save,action('复制','copy',() => copy(answer)));
+  const size=clipSize(savedText);
+  save.title='收藏 · '+size.label;
+  if(size.over)actions.append(element('span',size.label,'clipWarning'));
   node.after(actions);
   scrollToEnd();
 }
@@ -165,7 +201,37 @@ function makeQuestion() {
   if (source?.type === 'page' && !source.text) return '请根据以下网址说明可判断的信息，不要假设已读过该网页。';
   return examples[source?.type];
 }
-async function send() {
+function reportFailure(node,error,{provider,route,partial,stream,modelId}) {
+  const stopped=active.signal.aborted;
+  const timedOut=!stopped && ['TimeoutError','AbortError'].includes(error.name);
+  const interrupted=error instanceof AnswerConnectionError;
+  let message=error.message;
+  if(stopped)message='已停止生成。';
+  else if(timedOut)message='等待回答超时。';
+  else if(interrupted && navigator.onLine===false)message='浏览器当前离线，请联网后重试。';
+  else if(error instanceof SyntaxError)message='回答格式异常，无法继续读取。';
+  else if(error instanceof TypeError)message='页摘处理回答时出错，请重新打开侧栏。';
+  const status=partial ? element('div',null,'limitNote') : node;
+  if(partial)node.after(status);
+  status.classList.add('error');
+  status.textContent=route+' · '+message;
+  if(!stopped && (interrupted || timedOut)){
+    status.textContent+=' 问题已保留，未自动重发。';
+    if(stream && provider==='openai' && route==='本机直连'){
+      const retry=element('button','OpenAI 非流式重试 · 可能再次计费','secondary');
+      retry.id='retryAnswer';
+      retry.title='重新发送一次，等完整回答返回后再显示';
+      retry.onclick=()=>{
+        if(busy || modelId!==app.config.openaiModel || aiRoute(provider,app.config)!==route)return;
+        $('provider').value=provider;
+        send(false).catch(handle);
+      };
+      status.after(retry);
+    }
+  }
+  scrollToEnd();
+}
+async function send(stream=true) {
   if (active) { active.abort(); return; }
   if (busy) return;
   const question = makeQuestion();
@@ -174,6 +240,9 @@ async function send() {
   try { checkProvider(provider, app.config); }
   catch (e) { app.openSettings(); warn(e.message); return; }
   const model = names[provider] + ' · ' + app.config[provider + 'Model'];
+  const route=aiRoute(provider,app.config);
+  const modelId=app.config.openaiModel;
+  let partial=false;
   const reference = source;
   const node = begin(question,reference,model);
   if (recentProvider !== provider) history = [];
@@ -182,8 +251,9 @@ async function send() {
   setBusy(true);
   try {
     let info;
-    const modelId=app.config.openaiModel;
-    const answer = await ask({provider,config:app.config,question,source:reference,history,signal:active.signal,onInfo:value=>{info=value},onText:text => {
+    await app.config.verifySource?.();
+    const answer = await ask({provider,config:app.config,question,source:reference,history,stream,signal:active.signal,onInfo:value=>{info=value},onText:text => {
+      partial=!!text;
       const reader = $('reader');
       const nearEnd = reader.scrollHeight - reader.scrollTop - reader.clientHeight < 90;
       node.textContent = text;
@@ -205,9 +275,7 @@ async function send() {
     }
     $('prompt').value = '';
   } catch (e) {
-    node.classList.add('error');
-    node.textContent = e.name === 'AbortError' ? '已停止生成。' : e instanceof TypeError ? '连接未成功，请检查网络。未切换服务。' : e.message;
-    scrollToEnd();
+    reportFailure(node,e,{provider,route,partial,stream,modelId});
   } finally {
     active = null;
     setBusy(false);
@@ -243,12 +311,12 @@ $('copyShot').onclick = async () => {
     canvas.getContext('2d').drawImage(image,0,0);
     const blob = await new Promise(resolve => canvas.toBlob(resolve));
     await navigator.clipboard.write([new ClipboardItem({'image/png':blob})]);
-    $('copyShot').textContent = '已复制截图';
-  } catch { warn('未能复制截图，请重试。'); }
+    $('copyShot').textContent = '已复制图片';
+  } catch { warn('未能复制图片，请重试。'); }
 };
 $('manual').onclose = () => {
   manual = null;
-  $('copyShot').textContent = '复制截图';
+  $('copyShot').textContent = '复制图片';
   $('transfer').value = $('manualAnswer').value = '';
 };
 $('record').onclick = () => {

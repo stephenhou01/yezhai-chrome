@@ -1,4 +1,4 @@
-import {clean,pending,record} from './store.js';
+import {clean,pending,record,mark} from './store.js';
 import {cleanNote} from './note-data.js';
 
 // Both providers store append-only batches. A deletion marker always wins,
@@ -36,4 +36,32 @@ export async function syncDrive(store,cloud,binding) {
     await store.put(key,progress);
   }
   return changed;
+}
+
+// Only use committed receipts for the selected account and drive bindings.
+// Deletions participate in the total even though the list hides them.
+export async function pendingClips(store,rows,targets){
+  const signed=store.owner!=='guest';
+  const cloud=signed?await store.get('cloudProgress'):null;
+  const checks=await Promise.all(targets.map(async({provider,binding})=>{
+    if(!binding)return ()=>false;
+    if(provider==='cloud')return item=>cloud?.marks[item.id]===mark(item);
+    if(!signed){
+      const state=await store.get('progress:'+provider+'-'+binding);
+      return item=>state?.marks[item.id]===mark(item);
+    }
+    const cursor=BigInt(await store.get('neon:'+provider+':'+binding+':clips')||0);
+    return item=>{
+      if(cloud?.marks[item.id]!==mark(item))return false;
+      const rev=Object.hasOwn(cloud.revisions||{},item.id)
+        ?cloud.revisions[item.id]:cloud.baseline??cloud.after;
+      return !!rev && BigInt(rev)>0n && BigInt(rev)<=cursor;
+    };
+  }));
+  const waiting=new Map();
+  for(const item of rows){
+    const missing=targets.filter((_,i)=>!checks[i](item)).map(t=>t.label);
+    if(missing.length)waiting.set(item.id,missing);
+  }
+  return waiting;
 }

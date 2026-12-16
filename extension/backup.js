@@ -1,9 +1,9 @@
 import { $, copy } from './ui.js';
 import { authorize, testBaidu, upload, uploadTestFile, baiduDrive } from './baidu.js';
-import {syncSelected,enabled,connection,syncStatus} from './destinations.js';
+import {syncAll,snapshotSource,signedIn,syncSelected,enabled,connection,syncStatus,registerBaiduChange,setDrive} from './destinations.js';
 import {legacyKey} from './vault.js';
 import { plainSnapshot, readSnapshot, missingClips, EmptyLibraryError } from './snapshot.js';
-import { reloadClips, startSync } from './library.js';
+import { reloadClips } from './library.js';
 
 const date = time => new Date(time).toLocaleString('zh-CN', {hour12:false});
 
@@ -13,7 +13,6 @@ export function setupBackup(vault, auth) {
   $('copyBaiduRedirect').onclick = () => copy(redirect, $('copyBaiduRedirect'));
   $('baiduGuide').open = !auth;
   let working = false;
-  let repeat=false;
   const persist=()=>auth.hosted?vault.put('drive:'+auth.revision,{sync:auth.sync,last:auth.last}):vault.write('baidu',auth);
 
 
@@ -28,12 +27,12 @@ export function setupBackup(vault, auth) {
     $('baiduDisconnect').hidden = !auth;
     $('baiduSync').hidden=!auth || expired;
     $('baiduSync').disabled=working;
-    connection('baidu',!expired&&auth?.binding,!!auth?.sync&&!expired);
-    $('baiduSync').textContent=auth?.sync?'暂停百度收藏同步':'开启百度收藏同步';
+    connection('baidu',!expired&&auth?.binding,!!auth?.sync&&!expired,expired&&auth.sync);
+    $('baiduSync').textContent=auth?.sync&&enabled('note','baidu')?'暂停百度同步':'同步收藏和记事本';
     $('baiduRun').hidden=!(auth?.sync||enabled('note','baidu')) || expired;
     $('baiduRun').disabled=working;
     $('backupNow').hidden = !auth || expired;
-    $('baiduFolder').textContent = auth ? `备份目录：我的应用数据 / ${auth.appName}` : '';
+    $('baiduFolder').textContent = auth?.shared?'邀请人网盘，仅接收备份':auth ? `备份目录：我的应用数据 / ${auth.appName}` : '';
     $('baiduLast').textContent = auth?.last ? `上次备份：${date(auth.last.time)} · ${auth.last.count} 条\n${auth.last.name}` : '';
     for (const id of ['baiduKey','baiduName','baiduConnect','baiduDisconnect','backupNow']) $(id).disabled = working;
   }
@@ -44,7 +43,7 @@ export function setupBackup(vault, auth) {
   $('baiduTab').addEventListener('click', render);
 
   function operation(id, wait, run) {
-    $(id).addEventListener('click', async () => {
+    const execute=async () => {
       if (working) return;
       working = true;
       render();
@@ -78,38 +77,34 @@ export function setupBackup(vault, auth) {
       } finally {
         if(id==='baiduRun')syncStatus('baidu',result.textContent,result.dataset.state==='error');
         working = false; render();
-        if(repeat){repeat=false;autoSync()}
       }
-    });
+    };
+    $(id).onclick=id==='baiduRun'?syncAll:execute;
+    return execute;
   }
   function autoSync(){
     if(!auth)return;
     if((auth.sync||enabled('note','baidu')) && Date.now()<auth.expiresAt){
-      if(working)repeat=true;
-      else $('baiduRun').click();
+      return runDrive();
     }
   }
-  operation('baiduSync','正在保存…',async()=>{
-    if(!auth.sync && !confirm('以明文同步本库所有收藏和删除记录？同一网盘中的旧同步文件仍会保留。'))return '已取消。';
-    auth={...auth,sync:!auth.sync};
-    await persist();
-    if(auth.sync)setTimeout(autoSync,0);
-    return auth.sync?'已启用百度网盘双向同步。':'已暂停，文件保留。';
+  registerBaiduChange(async(on,binding)=>{
+    await navigator.locks.request('yez-baidu',async()=>{
+      if(!auth||auth.binding!==binding||(!auth.hosted&&(await vault.read('baidu'))?.binding!==binding))
+        throw Error('网盘连接已变更，请重新打开侧栏。');
+      await vault.commitDrive('baidu',binding,on,auth);
+      auth.sync=on;
+    });
   });
-  operation('baiduRun','正在同步百度网盘…',async()=>{
+  document.addEventListener('baidu-options',render);
+  $('baiduSync').onclick=()=>setDrive('baidu',!(auth?.sync&&enabled('note','baidu')));
+  const runDrive=operation('baiduRun','正在同步百度网盘…',async()=>{
     const current=auth.hosted?await vault.get('drive:'+auth.revision)||auth:await vault.read('baidu');
     syncStatus('baidu','正在同步…');
-    const changed=await syncSelected('baidu',auth.hosted||baiduDrive(auth),auth.binding,!!current?.sync);
-    if(changed){
-      await reloadClips();
-      document.dispatchEvent(new Event('cloud-sync'));
-    }
+    const changed=await syncSelected('baidu',()=>auth.hosted||baiduDrive(auth),auth.binding,!!current?.sync);
+    if(changed)await reloadClips();
     return '已同步 · '+date(Date.now());
   });
-  window.addEventListener('online',autoSync);
-  document.addEventListener('drive-sync',autoSync);
-  setInterval(autoSync,300000);
-  autoSync();
   operation('baiduConnect', '等待百度网盘授权…', async () => {
     const grant = await authorize(auth?.clientId ?? $('baiduKey').value.trim(), auth?.appName ?? $('baiduName').value.trim(), redirect);
     grant.binding=crypto.randomUUID();
@@ -127,7 +122,7 @@ export function setupBackup(vault, auth) {
   });
   operation('backupNow', '正在上传明文备份，请保持侧栏打开…', async () => {
     if (!navigator.onLine) throw Error('当前离线，联网后请再次备份。');
-    const backup = await plainSnapshot(vault);
+    const backup = await plainSnapshot(await snapshotSource());
     const name = auth.hosted?await auth.hosted.backup(backup.file):await upload(auth, backup);
     auth.last = {time:backup.time, count:backup.count, name};
     await persist();
@@ -193,10 +188,10 @@ export function setupBackup(vault, auth) {
       await reloadClips();
       result.dataset.state = 'ok';
       result.textContent = `已恢复 ${count} 条收藏。`;
-      if (count) startSync();
     } catch (e) {
       result.dataset.state = 'error';
       result.textContent = e.message;
     } finally { fileInput.disabled = false; }
   };
+  return autoSync;
 }

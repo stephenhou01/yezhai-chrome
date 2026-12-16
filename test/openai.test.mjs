@@ -1,10 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {ask,defaults,modelPrefs,listModels} from '../extension/ai.js';
+import {ask,defaults,modelPrefs,listModels,AnswerConnectionError} from '../extension/ai.js';
 import {estimate} from '../extension/usage.js';
 
 const config={...defaults,openaiKey:'sk-unit',maxOutputTokens:512,reasoningEffort:'low'};
 const request={provider:'openai',question:'摘要',history:[],config,onText(){}};
+test('a dropped stream keeps text separate from diagnostics and never resubmits',async t=>{
+  let starts=0,partial='';
+  t.mock.method(globalThis,'fetch',async()=>{
+    starts++;
+    return new Response(new ReadableStream({
+      start(controller){
+        controller.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"前半段"}\n\n'));
+        setTimeout(()=>controller.error(new TypeError('private detail')),10);
+      }
+    }));
+  });
+  await assert.rejects(ask({...request,onText:text=>partial=text}),e=>
+    e instanceof AnswerConnectionError && /接收回答时中断/.test(e.message) && !e.message.includes('private'));
+  assert.equal(partial,'前半段');
+  assert.equal(starts,1);
+});
 test('OpenAI list uses the selected key, returns model ids only and deduplicates',async t=>{
   t.mock.method(globalThis,'fetch',async(url,opts)=>{
     assert.equal(url,'https://api.openai.com/v1/models');

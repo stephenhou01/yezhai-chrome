@@ -1,10 +1,19 @@
 export const initial={send:false,items:[
   {id:'translate',name:'翻译',prompt:'请把选中的内容翻译为英文，保留原文的语气和格式。',key:'1'},
-  {id:'explain',name:'解释下',prompt:'请用通俗的语言解释选中的概念，并举一个具体例子。',key:'2'},
-  {id:'summary',name:'提炼要点',prompt:'请用简短的中文逐条提炼所选内容的要点。',key:'3'}
+  {id:'explain',name:'解释概念',prompt:'请用通俗的语言解释选中的概念，并举一个具体例子。',key:'2'},
+  {id:'summary',name:'摘要',prompt:'请用简短的中文逐条提炼所选内容的要点。',key:'3'}
 ]};
 export async function commands(){
-  return (await chrome.storage.local.get('quickCommands')).quickCommands||initial;
+  const {quickCommands}=await chrome.storage.local.get('quickCommands');
+  if(!quickCommands)return initial;
+  // Rename only the previous built-in labels. Keep user prompts, bindings and order.
+  const legacy={explain:'解释下',summary:'提炼要点'};
+  const items=quickCommands.items.map(item=>{
+    const preset=initial.items.find(c=>c.id===item.id);
+    if(!preset||item.name!==legacy[item.id]||quickCommands.items.some(c=>c.name===preset.name))return item;
+    return {...item,name:preset.name};
+  });
+  return {...quickCommands,items};
 }
 export function validateCommands(items){
   if(items.length>12)throw Error('最多设置 12 条指令。');

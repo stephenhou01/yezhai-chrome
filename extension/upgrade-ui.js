@@ -27,14 +27,18 @@ for(const button of document.querySelectorAll('[data-view="settings"],#accountBu
 }
 async function check(){
   $('checkVersion').disabled=true;
-  $('versionResult').textContent='正在检查更新…';
+  $('versionResult').textContent='正在检查更新，连接中断时会自动重试…';
   try{
     const result=await send('check');
     if(result.error)throw Error(result.error);
     render(result.info);
     showStatus(result.ready);
     $('versionResult').textContent=current?'新版本已就绪。':'已是最新版本。';
-  }catch(e){$('versionResult').textContent=e.message}
+  }catch(e){
+    const {checkedAt}=await chrome.storage.local.get('checkedAt').catch(()=>({}));
+    const last=Number.isFinite(checkedAt)?' 上次成功检查：'+new Date(checkedAt).toLocaleString('zh-CN'):'';
+    $('versionResult').textContent=e.message+last;
+  }
   finally{$('checkVersion').disabled=false}
 }
 $('upgradeLater').onclick=()=>{$('upgradeBanner').hidden=true};

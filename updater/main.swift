@@ -61,16 +61,27 @@ func run() throws -> [String:Any] {
     try require(fd>=0 && flock(fd,LOCK_EX|LOCK_NB)==0,"正在更新中")
     defer {close(fd)}
     let current=try validateManifest(Data(contentsOf:target.appendingPathComponent("manifest.json")))
-    try require(current==msg.version,"磁盘版本已经变化，请在 Chrome 重新加载页摘")
+    let running=try number(msg.version), prior=try number(current)
+    // Chrome may still be running the previous worker after an on-disk update.
+    // Such a client can confirm a signed install, but cannot overwrite it.
+    let pendingReload = !setup && running < prior
+    try require(current==msg.version || pendingReload,"磁盘版本已经变化，请在 Chrome 重新加载页摘")
+    var installedHashes:[String:String]?
     if !setup {
         let receipt=try decoder.decode(Receipt.self,from:Data(contentsOf:target.appendingPathComponent("install-id.json")))
         try require(receipt.binding==msg.binding,"安装标记不匹配")
-        if msg.op=="probe" {return ["ok":true,"version":current]}
+        if msg.op=="probe" && !pendingReload {return ["ok":true,"version":current]}
+        try require(receipt.hashes["manifest.json"] != nil && receipt.hashes["worker.js"] != nil,"安装标记缺少插件文件")
         for (name,hash) in receipt.hashes {
             try require(!name.contains("/") && !name.hasPrefix("."),"安装标记有误")
             let data=try Data(contentsOf:target.appendingPathComponent(name))
             try require(sha(data)==hash,"检测到本机修改，已停止覆盖")
         }
+        if msg.op=="probe" {
+            // Older workers compare the probe's version to their own manifest.
+            return ["ok":true,"version":msg.version,"installedVersion":current,"reloadRequired":true]
+        }
+        installedHashes=receipt.hashes
     }
     guard msg.op=="apply",let header=msg.header,let signature=msg.signature,let files=msg.files else {
         throw Failure(reason:"请提供完整更新包")
@@ -80,8 +91,12 @@ func run() throws -> [String:Any] {
     try require(pub.isValidSignature(sig,for:Data(header.utf8)),"更新签名校验失败")
     let meta=try decoder.decode(Signed.self,from:Data(header.utf8))
     try require(meta.id==extensionID && meta.protocol==1 && meta.digest==sha(Data(files.utf8)),"更新内容校验失败")
-    let next=try number(meta.version), prior=try number(current)
-    try require(next>prior || (setup && next==prior),"不允许重复安装或降级")
+    let next=try number(meta.version)
+    if pendingReload {
+        try require(next==prior,"磁盘版本已经变化，请在 Chrome 重新加载页摘")
+    } else {
+        try require(next>prior || (setup && next==prior),"不允许重复安装或降级")
+    }
     let payload=try decoder.decode([String:Data].self,from:Data(files.utf8))
     try require(payload.count<=120 && ["manifest.json","worker.js","panel.html","panel.js","release.js","release-key.js"].allSatisfy{payload[$0] != nil},"缺少插件文件")
     let version=try validateManifest(payload["manifest.json"]!)
@@ -90,6 +105,10 @@ func run() throws -> [String:Any] {
     for name in payload.keys {
         let allowed = name=="manifest.json" || name.range(of:"^[a-zA-Z0-9_-]{1,64}\\.(js|html|css|png)$",options:.regularExpression) != nil
         try require(allowed && keys.insert(name.lowercased()).inserted,"安装包文件名无效")
+    }
+    if pendingReload {
+        try require(installedHashes==payload.mapValues{sha($0)},"已安装文件与签名包不一致，请检查安装目录")
+        return ["ok":true,"version":current,"reloadRequired":true]
     }
     let backups=root.appendingPathComponent("backups",isDirectory:true)
     try fm.createDirectory(at:backups,withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])

@@ -94,10 +94,13 @@ export async function manage(sql,user,{provider,revision,data},remove) {
   }
   const value=await normalize(provider,data);
   const rev=randomUUID(), sealed=seal(user,provider,rev,value);
+  // A member can manage only credentials owned by their own authenticated identity.
   const rows=revision?
     await sql`UPDATE yz_credential SET sealed=${sealed},revision=${rev},updated_at=now(),refreshing_until=NULL
-      WHERE owner=${user} AND provider=${provider} AND revision=${revision} RETURNING revision`:
-    await sql`INSERT INTO yz_credential(owner,provider,revision,sealed) VALUES(${user},${provider},${rev},${sealed})
+      WHERE owner=${user} AND provider=${provider} AND revision=${revision}
+      RETURNING revision`:
+    await sql`INSERT INTO yz_credential(owner,provider,revision,sealed)
+      SELECT ${user}::uuid,${provider},${rev}::uuid,${sealed}
       ON CONFLICT DO NOTHING RETURNING revision`;
   return rows.length?json({ok:true}):changed();
 }

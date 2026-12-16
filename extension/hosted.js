@@ -1,18 +1,19 @@
 import {request} from './cloud.js';
 import {authorize} from './baidu.js';
-import {defaults,modelPrefs} from './ai.js';
+import {defaults,modelPrefs,answerIO,AnswerConnectionError} from './ai.js';
 import {$,element,action} from './ui.js';
 
 const names={openai:'OpenAI',bailian:'百炼',dropbox:'Dropbox',baidu:'百度网盘'};
 const isAI=p=>p==='openai'||p==='bailian';
 
 async function stream(response,onText,onInfo) {
+  if(!response.body)throw new AnswerConnectionError('已连接，但托管服务没有返回回答内容。');
   const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
   let answer='',buffer='';
   try {
     for(;;){
-      const {value,done}=await reader.read();
-      if(done)throw Error('托管连接中断，请重试。');
+      const {value,done}=await answerIO(reader.read(),true);
+      if(done)throw new AnswerConnectionError('已连接，但回答未传输完。');
       buffer+=value;
       const frames=buffer.split('\n');
       buffer=frames.pop();
@@ -27,7 +28,7 @@ async function stream(response,onText,onInfo) {
         onText(answer);
       }
     }
-  }finally{await reader.cancel()}
+  }finally{await reader.cancel().catch(()=>{})}
 }
 
 export function aiAdapter(invoke) {
@@ -38,7 +39,7 @@ export function aiAdapter(invoke) {
       const selected=source?.type==='shot'?{type:'shot',image:source.image}:
         source?.type==='quote'?{type:'quote',text:source.text}:
         source?.type==='page'?{type:'page',text:source.text,url:source.url}:null;
-      const response=await invoke('ask',{model,question,history,source:selected,...options},{signal,stream:true});
+      const response=await answerIO(invoke('ask',{model,question,history,source:selected,...options},{signal,stream:true}));
       return stream(response,onText,onInfo);
     }
   };
@@ -77,13 +78,51 @@ export async function setupHosted({session,store,guest}) {
   if(!session)return {config,drives};
   const call=(action,body,options)=>request(session.token,action,body,options);
   const status=$('hostMessage');
-  let connections,remote;
+  let connections,remote,sharing;
+  const version=await store.get('resourceVersion');
+  config.verifySource=async()=>{
+    if((await guest.read('session'))?.token!==session.token||await store.get('resourceVersion')!==version)
+      throw Error('账号或资源来源已更改，请重新打开侧栏。');
+  };
+  const saveSources=async(group,values)=>{
+    $('applySources').disabled=true;
+    try{
+      await config.verifySource();
+      await store.commitResources(version,group,values);
+      sessionStorage.setItem('showSharing','1');
+      location.reload();
+    }catch(e){
+      $('memberInfo').textContent=e.message;
+      $('applySources').disabled=false;
+    }
+  };
+  config.pausedDrives=[];
+  const pauseDrive=key=>{drives[key]=null;config.pausedDrives.push(key)};
+  const last=await store.get('lastResources');
+  const previous=last&&await store.get('resources:'+last);
+  function unavailable(){
+    const blocked=['bailian','openai'].filter(k=>previous?.[k]||previous?.ai);
+    if(blocked.length){
+      config.blockedProviders=blocked;
+      status.textContent='共享来源暂不可用。请刷新，或在账号里重新选择资源来源。';
+    }
+    for(const provider of ['dropbox','baidu'])if(previous?.[provider])pauseDrive(provider);
+  }
   try{
     const result=await call('connections',{}, {timeout:10000});
     connections=result.connections||[];
+    sharing=result.sharing;
+    $('invitation').hidden=!!sharing;
     remote=result.config;
   }catch{
+    config.connectionsUnavailable=true;
     status.textContent='未能读取托管状态，仍可使用本机配置。联网后请刷新。';
+    unavailable();
+    if(config.pausedDrives.length){
+      $('sharing').hidden=false;
+      $('memberInfo').textContent='无法确认共享网盘，备份已暂停。请联网后刷新托管状态。';
+      $('applySources').hidden=true;
+    }
     $('retryHosts').hidden=false;
     $('retryHosts').onclick=()=>location.reload();
     return {config,drives};
@@ -205,5 +244,97 @@ export async function setupHosted({session,store,guest}) {
       if(local.baidu)await store.put('preferHostedBaidu',true);
     });
   };
-  return {config,drives};
+  if(!sharing){
+    if(last){
+      unavailable();
+      $('sharing').hidden=false;
+      $('sharing').querySelector('h2').textContent='共享关系已结束';
+      $('memberInfo').textContent='请确认切换回个人配置。原有网盘备份设置将恢复。';
+      $('applySources').textContent='恢复使用自己的资源';
+      $('applySources').onclick=()=>saveSources(null);
+    }
+    return {config,drives};
+  }
+  const active={...config,hosted:{...config.hosted},sharedProviders:[],blockedProviders:[]};
+  const choiceKey='resources:'+sharing.id;
+  const selected=last&&last!==sharing.id?
+    Object.fromEntries(Object.keys(names).filter(k=>previous?.[k]||(isAI(k)&&previous?.ai)).map(k=>[k,'pending'])):
+    await store.get(choiceKey)||{};
+  if(selected.ai){
+    // An old combined choice never authorizes a newly added provider.
+    for(const k of ['bailian','openai'])if(sharing.shares[k])selected[k]='shared';
+  }
+  const services=sharing.services;
+  const choices={};
+  $('sharing').hidden=false;
+  $('memberInfo').textContent=sharing.paused?'共享已暂停。个人凭证仍可管理。':
+    '共享凭证仅可使用。每项都可以切换为「我自己的」，个人设置会保留。共享网盘的持有人可以读取明文备份。';
+  for(const [key,label] of Object.entries({bailian:'百炼 Token Plan',openai:'OpenAI API Key',baidu:'百度网盘',dropbox:'Dropbox'})){
+    const service=services.find(v=>v.provider===key);
+    const available=!!service;
+    const control=element('label',label),select=element('select');
+    select.id='source-'+key;
+    const value=service?.binding||'shared';
+    const other=available?'邀请人':sharing.shares[key]?'暂不可用':'未共享';
+    select.append(new Option('我自己的',''),new Option(other,value));
+    select.options[1].disabled=!available;
+    const pending=selected[key]&&(!available||selected[key]!==value);
+    if(pending){
+      const prompt=new Option(available?'已变更，请确认':'共享已停用','pending');
+      prompt.disabled=true;
+      select.append(prompt);
+      select.value='pending';
+      if(isAI(key))active.blockedProviders.push(key);
+      else pauseDrive(key);
+    }
+    select.disabled=!available&&!selected[key];
+    if(available&&selected[key]===value)select.value=value;
+    choices[key]=select;
+    control.append(select);
+    $('shareChoices').append(control);
+    if(pending||!available||!select.value)continue;
+    if(isAI(key)){
+      const {provider,revision}=service;
+      active.sharedProviders.push(provider);
+      active[provider+'Key']='';
+      active.hosted[provider]=aiAdapter((op,data,options)=>call('gateway',
+        {provider,revision,op,...data,delegated:true},{timeout:140000,...options}));
+      if(provider==='bailian')active.allowed=true;
+      else{
+        if(service.model&&service.model!==active.openaiModel){
+          active.openaiModel=service.model;
+          active.reasoningEffort='auto';
+        }
+        active.maxOutputTokens=Math.min(active.maxOutputTokens,service.maxOutputTokens);
+      }
+    }else{
+      const {provider,revision,binding}=service;
+      const state=await store.get('drive:'+binding);
+      const mirror=async notes=>{
+        if((await store.get(choiceKey))?.[provider]!==binding)throw Error('备份来源已变更，请重新打开侧栏。');
+        return call('gateway',{provider,revision,binding,op:'mirror',notes,delegated:true},{timeout:140000});
+      };
+      drives[provider]={account:binding,binding,revision:binding,shared:true,hosted:{mirror},
+        renewable:true,expiresAt:Number.MAX_SAFE_INTEGER,sync:!!state?.sync};
+    }
+  }
+  if(active.sharedProviders.length){
+    const labels=active.sharedProviders.map(k=>names[k]).join('、');
+    $('memberInfo').append(element('strong',' 当前共享 · '+labels));
+    $('configure').prepend(element('p','正在使用邀请人的 '+labels+'。这里填写和测试的密钥仅属于你自己。要使用自己的密钥，请在「账号 → 资源来源」切换。','caption'));
+    const hasBailian=active.allowed&&(active.bailianKey||active.hosted.bailian);
+    const hasOpenAI=active.openaiKey||active.hosted.openai;
+    if(active.policy==='prefer'&&!hasBailian&&hasOpenAI)active.policy='openai';
+    if(active.policy==='prefer'&&!hasOpenAI&&hasBailian)active.policy='bailian';
+    if(active.policy!=='prefer'&&!active.sharedProviders.includes(active.policy))
+      $('memberInfo').append('。请在「模型配置」调整提问偏好以使用共享服务。');
+  }
+  if(active.blockedProviders.length)
+    $('memberInfo').append(' '+active.blockedProviders.map(k=>names[k]).join('、')+' 共享已停用，请改用自己的凭证。');
+  if(config.pausedDrives.length)
+    $('memberInfo').append(' '+config.pausedDrives.map(k=>names[k]).join('、')+' 来源已变更，备份暂停。请重新选择来源并保存。');
+  $('applySources').onclick=()=>saveSources(sharing.id,Object.fromEntries(
+    Object.entries(choices).map(([k,v])=>[k,v.value])
+  ));
+  return {config,drives,active:active.sharedProviders.length||active.blockedProviders.length?active:config};
 }

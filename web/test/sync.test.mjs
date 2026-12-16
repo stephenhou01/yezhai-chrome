@@ -1,3 +1,4 @@
+import {revise} from '../../extension/note-data.js';
 import 'fake-indexeddb/auto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -153,7 +154,6 @@ test('v1 migration uses the original password once and keeps the legacy store in
 });
 
 test('notes merge across two drives, separate from clips, latest edit and deletion win on replay',async()=>{
-  const {revise}=await import('../../extension/note-data.js');
   const a=await openStore(crypto.randomUUID(),true);
   const b={...await openStore(crypto.randomUUID(),true),owner:a.owner};
   const library=await openStore(a.owner);
@@ -164,7 +164,7 @@ test('notes merge across two drives, separate from clips, latest edit and deleti
   };
   const drop=drive(),pan=drive();
   const n=revise({id:crypto.randomUUID(),title:'读书',text:'第一行',pinned:false});
-  const edit=revise({...n,text:'第一行\n第二行',pinned:true});
+  const edit=revise({...n,text:'第一行\n第二行',pinned:true,folder:'书摘',position:-250});
   await a.merge([n]);await syncDrive(a,drop,'dropbox');
   await a.merge([edit]);await syncDrive(a,drop,'dropbox');
   await syncDrive(library,drop,'dropbox');
@@ -179,4 +179,44 @@ test('notes merge across two drives, separate from clips, latest edit and deleti
   await b.merge([edit]);
   assert.deepEqual(await b.clips(),[]);
   a.close();b.close();library.close();
+});
+
+test('incremental queue survives retry, concurrent edits, remote conflicts and deletion',async()=>{
+  const id=crypto.randomUUID();
+  const a=await openStore(id,true),b=await openStore(id,true);
+  const remote=[],pushes=[];
+  const api=async(op,body)=>{
+    if(op==='pull')return {items:remote.slice(body.after),after:remote.length};
+    pushes.push(body.items);
+    remote.push(...body.items);
+  };
+  const first=revise({id:crypto.randomUUID(),title:'A',text:'first',pinned:false});
+  await a.merge([first]);
+  await syncCloud(a,api,true);
+  assert.deepEqual(await a.changes(true),[]);
+  const next=revise({...first,text:'second'}),last=revise({...next,text:'third'});
+  await a.merge([next]);
+  await syncCloud(a,async(op,body)=>{
+    if(op==='push')await b.merge([last]);
+    return api(op,body);
+  },true);
+  assert.deepEqual(await a.changes(true),[last]);
+  await assert.rejects(syncCloud(a,async(op,body)=>{
+    if(op==='push')throw Error('offline');
+    return api(op,body);
+  },true),/offline/);
+  assert.deepEqual(await b.changes(true),[last]);
+  await syncCloud(b,api,true);
+  const local=revise({...last,text:'local'});
+  await a.merge([local]);
+  remote.push(revise({...local,text:'remote wins'}));
+  await syncCloud(a,api,true);
+  assert.deepEqual(await a.changes(true),[]);
+  assert.equal((await a.clips())[0].text,'remote wins');
+  const removed=revise({...local,deleted:true});
+  await a.merge([removed]);
+  await syncCloud(a,api,true);
+  assert.equal(await syncCloud(a,api,true),false);
+  assert.deepEqual(pushes,[[first],[next],[last],[removed]]);
+  a.close();b.close();
 });

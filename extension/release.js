@@ -18,11 +18,39 @@ export async function verifyHeader({header,signature}){
   if(!rank(data.version)||data.protocol!==1||data.id!==extensionId||typeof data.notes!=='string'||data.notes.length>240)throw Error('发布信息无效');
   return data;
 }
+// Only retry reads. A lost POST response may already have published a release.
+const delays=[400,800,1600,2400,3600,4800];
+const transient=new Set([408,500,502,503,504]);
 export async function releaseRequest(query='',options={}){
-  const response=await fetch(endpoint+query,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
-    signal:AbortSignal.timeout(25000),...options,headers:{'X-Yezhai-Channel':channel,...options.headers}});
-  if(!response.ok)throw Error(response.status===409?'版本已变更，请重新检查更新':'更新服务暂不可用');
-  return await response.json();
+  const read=(options.method??'GET').toUpperCase()==='GET';
+  const deadline=Date.now()+25000;
+  let message='连接更新服务失败，请检查网络或代理后重试。';
+  for(let attempt=0;;attempt++){
+    options.signal?.throwIfAborted();
+    const remaining=deadline-Date.now();
+    if(remaining<=0)break;
+    const timer=AbortSignal.timeout(read&&!query?Math.min(8000,remaining):remaining);
+    const signal=options.signal?AbortSignal.any([options.signal,timer]):timer;
+    let response;
+    try{
+      response=await fetch(endpoint+query,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+        ...options,signal,headers:{'X-Yezhai-Channel':channel,...options.headers}});
+      if(response.ok)return await response.json();
+    }catch(e){
+      if(!read||options.signal?.aborted||!(e instanceof TypeError||e.name==='TimeoutError'))throw e;
+      message=e.name==='TimeoutError'?'更新服务响应超时。':'连接更新服务失败，请检查网络或代理后重试。';
+      response=null;
+    }
+    if(response){
+      if(response.status===409)throw Error('版本已变更，请重新检查更新');
+      message='更新服务暂不可用（HTTP '+response.status+'）。';
+      if(!read||!transient.has(response.status)||response.headers.has('Retry-After'))throw Error(message);
+      await response.body?.cancel().catch(()=>{});
+    }
+    if(attempt>=delays.length||Date.now()+delays[attempt]>=deadline)break;
+    await new Promise(resolve=>setTimeout(resolve,delays[attempt]));
+  }
+  throw Error(message);
 }
 export async function fetchPart(envelope,part){
   const data=await verifyHeader(envelope);
