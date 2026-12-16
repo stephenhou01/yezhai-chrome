@@ -137,7 +137,7 @@ export async function syncDropbox() {
 $('sync').onclick = () => {
   if(!['cloud','baidu','dropbox'].some(p=>enabled('clip',p)||enabled('note',p)))return $('librarySettings').click();
   syncAll();
-  toast('已请求同步收藏和记事本');
+  toast('已请求同步已开启的内容');
 };
 $('dropboxTest').onclick = async () => {
   const { signal } = controller;

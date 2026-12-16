@@ -422,3 +422,24 @@ test('profiles and reminders are scoped to authenticated owner, stale edits fail
   assert.equal((await call('notes-pull',{after:0},a.token)).items[0].remindAt,undefined);
   assert.throws(()=>revise({...item,remindAt:-1}));
 });
+
+test('chat sync isolates owners, strips attachments, pages revisions and cannot resurrect a deleted thread',async t=>{
+  const {device,call}=await setup(t);
+  const a=await device(), b=await device(), thread=randomUUID();
+  const sync=(token,items=[],after='0',status=200)=>call('chat-sync',{items,after},token,status);
+  const turn={thread,id:randomUUID(),time:Date.now(),question:'解释概念',answer:'例子',model:'模型',reference:{type:'quote',text:'长'.repeat(400),image:'excluded'}};
+  const turns=Array.from({length:7},()=>({...turn,id:randomUUID()}));
+  await sync(null,[],'0',401);
+  await sync(a.token,[{...turn,id:thread}],'0',400);
+  const page=await sync(a.token,turns);
+  assert.equal(page.items.length,5);
+  assert.equal(page.more,true);
+  assert.deepEqual(page.items[0].reference,{type:'quote',text:turn.reference.text});
+  assert.equal((await sync(a.token,turns,page.after)).items.length,2);
+  assert.equal((await sync(b.token)).items.length,0);
+  const deletion={thread,id:thread,deleted:true};
+  const result=await sync(a.token,[deletion]);
+  assert.deepEqual(result.items,[deletion]);
+  assert.deepEqual((await sync(a.token,turns)).items,[deletion]);
+  assert.deepEqual((await sync(a.token,[],result.after)).items,[]);
+});

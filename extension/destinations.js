@@ -143,7 +143,7 @@ export function syncAll(){
   syncAfterChange=changing.size>0;
   if(!syncAfterChange)requestSync?.(true);
 }
-export function scheduleSync(account,dropbox,baidu,refreshClips){
+export function scheduleSync(account,dropbox,baidu,refreshClips,chatHistory){
   const interval=10*60*1000;
   const channel=new BroadcastChannel('yezhai-sync-'+vault.owner);
   channel.onmessage=()=>{
@@ -174,8 +174,8 @@ export function scheduleSync(account,dropbox,baidu,refreshClips){
         }
         await vault.put('lastSyncCheck',now);
         if(account){
-          const results=await Promise.all([account.syncAccount(),cloudNotes()]);
-          if(!results.every(Boolean))return;
+          const [clipsOK,notesOK]=await Promise.all([account.syncAccount(),cloudNotes(),chatHistory.sync()]);
+          if(!clipsOK||!notesOK)return;
         }
         await Promise.all([dropbox(),baidu()]);
         channel.postMessage('complete');
@@ -260,7 +260,7 @@ export async function prepareSync(local,login,anonymous,drives,config){
   connection('baidu',drives.baidu?.binding,drives.baidu?.sync);
   $('noteSync').onclick=$('syncAll').onclick=()=>{
     syncAll();
-    toast('已请求同步收藏和记事本');
+    toast('已请求同步已开启的内容');
   };
   $('noteSettings').onclick=$('librarySettings').onclick=()=>{
     document.dispatchEvent(new Event('open-account'));

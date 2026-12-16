@@ -73,7 +73,7 @@ try {
   assert.equal(requests.length,1);
   assert.deepEqual(requests[0].input.at(-1).content[1],{type:'input_image',image_url:pasted});
   assert(requests[0].input.at(-1).content[0].text.includes(draft));
-  await panel.click('#remove');
+  await panel.waitForSelector('#attachment',{state:'hidden'});
   assert(await panel.isHidden('#attachment'));
   await panel.fill('#prompt',draft);
   await paste(4096,1024);

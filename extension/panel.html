@@ -23,7 +23,7 @@
   <button id="manualZip" class="link" hidden>手动下载 ZIP</button>
 </section>
 <main id="chat">
-  <div id="session" class="bar" hidden><span id="sessionTitle">当前对话</span><button id="reset" data-icon="plus">新对话</button></div>
+  <div id="session" class="bar"><button id="historyButton">历史对话<small id="historyBadge"></small></button><span id="sessionTitle">新问题</span><button id="reset" data-icon="plus">新对话</button></div>
   <div class="scroll" id="reader">
     <section id="welcome">
       <svg class="art" viewBox="0 0 148 106" aria-hidden="true">
@@ -58,6 +58,7 @@
       <details id="excerpt" hidden><summary>检查将发送的正文</summary><div id="pageText"></div></details>
     </div>
     <div id="suggestions" hidden></div>
+    <div id="followBar" class="bar" hidden><span id="followHint">直接发送将开启新对话</span><button id="follow" aria-pressed="false">追问</button></div>
     <div class="composer">
       <textarea id="prompt" rows="3" autocomplete="off" aria-label="输入问题" placeholder="输入问题或粘贴图片，Enter 发送…" maxlength="12000"></textarea>
       <div class="tools">
@@ -217,6 +218,7 @@
       </table>
       <p class="caption">网盘文件为明文。设置按当前设备和账号保存，关闭不会删除远端副本。</p>
     </section>
+    <div class="row"><button id="chatSettings" class="secondary">对话保存设置</button><small id="chatPolicy"></small></div>
     <button id="migrate" class="full" hidden>导入旧版加密收藏</button>
     <div id="signedIn" hidden>
       <p id="accountCount"></p>
@@ -381,6 +383,17 @@
   <p id="gateError" class="error" role="alert"></p>
   <div class="actions"><button type="button" data-close>取消</button><button id="unlockButton" class="primary" type="submit">导入</button></div>
 </form></dialog>
+<dialog id="chatHistory" aria-labelledby="historyHeading">
+  <div class="row"><h2 id="historyHeading">历史对话</h2><button class="icon" id="closeHistory" data-icon="close" aria-label="关闭历史对话"></button></div>
+  <div class="historyPrefs">
+    <label class="check"><input id="retainChats" type="checkbox">保留所有新对话</label>
+    <label class="check"><input id="syncChats" type="checkbox">同步至页摘云（Neon）</label>
+    <p>保留问题、选文和回答，不保存原图或整页正文。云端明文保存，删除会随同步生效。关闭不清除旧记录。</p>
+    <div class="row"><small id="historyState" role="status"></small><button id="syncChatsNow" class="link">一键同步</button></div>
+  </div>
+  <input id="historyQuery" type="search" placeholder="搜索选文、问题或回答…" aria-label="搜索历史对话">
+  <div id="historyRows"></div>
+</dialog>
 <dialog id="manual">
   <h2>手动问答</h2><p>未确认百炼直连权限时，可复制到已配置 Token Plan 的 Qoder 等工具，手动提问，粘贴回答后收藏。图片需单独粘贴。</p>
   <textarea id="transfer" aria-label="待复制的问题" rows="4" readonly></textarea>

@@ -10,7 +10,7 @@ import { setupChat, attachQuote, refreshModel, useCommand } from './chat.js';
 import {setupCommands} from './command-ui.js';
 import {setupNotes,refreshNotes} from './notes.js';
 import {setupProfile} from './profile.js';
-import {prepareSync,scheduleSync} from './destinations.js';
+import {prepareSync,scheduleSync,syncAll} from './destinations.js';
 
 const {config,drives,active=config}=await setupHosted({session,store:vault,guest});
 const configured=()=>Boolean((active.allowed && (active.bailianKey||active.hosted.bailian)) || active.openaiKey || active.hosted.openai);
@@ -236,7 +236,7 @@ $('configure').onsubmit = async event => {
 };
 
 const openPreferences=()=>{show('settings');$('aiTab').click()};
-setupChat({config:active,access,openSettings:openPreferences});
+const chatHistory=await setupChat({config:active,access,openSettings:openPreferences},vault.owner,session,syncAll);
 $('setup').hidden=configured();
 $('setup').onclick=openPreferences;
 function openAccount(){show('settings');$('accountTab').click();$('settings').scrollTop=0}
@@ -253,7 +253,7 @@ const syncBaidu=setupBackup(vault,drives.baidu);
 const account=await setupAccount();
 await setupNotes();
 await setupProfile(vault,session,show,openAccount);
-scheduleSync(account,syncDropbox,syncBaidu,reloadClips);
+scheduleSync(account,syncDropbox,syncBaidu,reloadClips,chatHistory);
 document.querySelector('header').removeAttribute('aria-busy');
 for(const button of all('header button'))button.disabled=false;
 if(sessionStorage.getItem('showSharing')){

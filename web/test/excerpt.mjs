@@ -18,7 +18,7 @@ try{
     if(u.origin===site&&u.pathname==='/article')return r.fulfill({contentType:'text/html; charset=UTF-8',
       body:'<!DOCTYPE html><title>春日散记</title><main style="padding:40px;font:18px/1.8 system-ui"><h2>春日散记</h2><p>'+text+'</p><p>独立保存到账号</p></main>'});
     if(action==='push'){pushed.push(...r.request().postDataJSON().items);return r.fulfill({json:{ok:true}})}
-    const responses={profile:{joined:new Date().toISOString()},updates:{empty:true},connections:{connections:[]},status:{id:account,count:0},'notes-pull':{items:[],more:false,after:0},pull:{items:[],more:false,after:0}};
+    const responses={'chat-sync':{after:'0',items:[],more:false},profile:{joined:new Date().toISOString()},updates:{empty:true},connections:{connections:[]},status:{id:account,count:0},'notes-pull':{items:[],more:false,after:0},pull:{items:[],more:false,after:0}};
     if(responses[action])return r.fulfill({json:responses[action]});
     unexpected.push(u.pathname);
     await r.abort();

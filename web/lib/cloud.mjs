@@ -1,3 +1,4 @@
+import {syncChats} from './chat.mjs';
 import {archive} from './archive.mjs';
 import {membership,team,denied,lock,preview} from './team.mjs';
 import {gateway} from './gateway.mjs';
@@ -80,6 +81,10 @@ export async function handle(req,action,sql,webSession) {
     if(m?.disabled&&['push','notes-push','recover','archive-save'].includes(action))return denied();
     const storageLock=()=>lock(sql,m?.owner||user);
     const quota=removing=>sql`SELECT yz_check_space(${user},${m?.version??null},${removing})`;
+    if(action==='chat-sync'){
+      if(m?.disabled)return denied();
+      return json(await syncChats(sql,user,input,storageLock,quota));
+    }
     if(action.startsWith('archive-')){
       const result=await archive(sql,user,action,input);
       return result.error?Response.json(result,{status:409}):json(result);

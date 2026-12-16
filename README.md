@@ -2,7 +2,7 @@
 
 在网页选中文字，直接保存原文和出处，或用模型翻译、解释和总结。用记事本跟进待办，设置到期提醒。收藏和记事本先存本机，可选页摘云、百度网盘和 Dropbox。
 
-**[下载页摘 2.7.4（Chrome ZIP）](https://github.com/stephenhou01/yezhai-chrome/releases/download/v2.7.4/Yezhai-Chrome-2.7.4.zip)** · [版本记录](https://github.com/stephenhou01/yezhai-chrome/releases) · [账号中心](https://yezhai-chrome.vercel.app/) · [百度网盘 API 申请与配置](docs/baidu-netdisk.md)
+**[下载页摘 2.8.0（Chrome ZIP）](https://github.com/stephenhou01/yezhai-chrome/releases/download/v2.8.0/Yezhai-Chrome-2.8.0.zip)** · [版本记录](https://github.com/stephenhou01/yezhai-chrome/releases) · [账号中心](https://yezhai-chrome.vercel.app/) · [百度网盘 API 申请与配置](docs/baidu-netdisk.md)
 
 ## 第一次使用
 
@@ -13,6 +13,12 @@
 5. 要翻译或提问，进入「设置 → 模型配置」，选择有权使用的服务和模型，填写自己的 API Key 并保存。模型调用可能产生费用。可在「划词指令」自定义名称、提示词和快捷键。
 
 **已经安装旧版？** 打开「设置 → 检查更新」。已连接本机助手的 Mac 可以点「立即升级」。手动升级前请先备份数据，保留原安装目录和 Chrome 用户资料，切勿先卸载。详见[更新与安装说明](docs/usage.md#发布和更新)。
+
+## 对话和追问
+
+直接发送新问题会开启独立会话。选文在消息里带引号高亮，下面是完整提示词。点输入框上方的「追问」可接着问。点「历史对话」搜索、打开或删除旧会话。
+
+默认先存本机，登录后将新对话以明文同步至页摘云（Neon）。点「历史对话」可关闭云同步，或取消「保留所有新对话」。切换电脑前点「一键同步」，再用相同账号登录。游客历史只保留在当前浏览器。
 
 ## 一键同步
 

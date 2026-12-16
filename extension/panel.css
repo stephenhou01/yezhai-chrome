@@ -48,7 +48,7 @@ main{min-height:0;flex:1}
 #session{padding:6px 8px 6px 16px}
 #session button{color:var(--green)}
 .question{margin:18px 0 16px auto;padding:10px 14px;max-width:91%;width:fit-content;background:var(--pale);border-radius:13px 13px 3px 13px;white-space:pre-wrap}
-.question small{display:block;margin-bottom:5px;color:var(--sub);font-size:12px;max-height:55px;overflow:hidden}
+.question small{display:block;margin-bottom:5px;color:var(--sub);font-size:12px}
 .answerLabel{font-size:12px;color:var(--green);font-weight:600;display:flex;align-items:center;gap:7px;margin:8px 0}
 .answerLabel:before{content:'';width:7px;height:7px;background:var(--green);border-radius:2px;transform:rotate(45deg)}
 .answer{white-space:pre-wrap;line-height:1.8;font-size:14px}
@@ -75,7 +75,7 @@ footer{padding:8px 14px 4px;max-height:65%;overflow:auto;flex-shrink:0}
 #captureHint{padding:10px;background:var(--pale);color:var(--green);border-radius:8px;margin-bottom:8px}
 #captureHint span{font-size:13px}
 #cancelCapture{background:white;color:var(--green);flex:none}
-#attachment{border-left:3px solid var(--green);background:var(--bg);padding:3px 10px 10px;border-radius:4px 10px 10px 4px;font-size:13px;margin-bottom:7px}
+#attachment{background:var(--bg);padding:3px 10px 10px;border-radius:4px 10px 10px 4px;font-size:13px;margin-bottom:7px}
 #attachment .check{margin:8px 0 0}
 #sourceName{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #preview,#pageText{max-height:90px;overflow:auto;white-space:pre-wrap;font-size:12px;color:var(--sub)}
@@ -362,3 +362,34 @@ nav button{white-space:nowrap}
 #destinations .partialSync button{min-height:24px;padding:0 4px;text-decoration:underline}
 
 .profileHero h2{margin:0}
+
+#session{padding:4px 8px;gap:2px}
+#sessionTitle{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#session button{flex:none}
+#preview mark,.question mark{background:#ffe59d;color:#33290f;padding:2px 3px;border-radius:4px;box-decoration-break:clone;white-space:pre-wrap;overflow-wrap:anywhere;text-decoration:none}
+.question{font-size:14px;line-height:1.8;overflow-wrap:anywhere}
+.question .quoted{margin-bottom:7px}
+#attachment:has(#preview mark){background:none;padding:4px 0;display:flex;align-items:start;flex-direction:row-reverse;gap:4px}
+#attachment:has(#preview mark) #sourceName{display:none}
+#attachment:has(#preview mark) #preview{flex:1;max-height:20dvh;font-size:14px;line-height:1.85;padding:3px}
+#preview:empty{display:none}
+#followBar{padding:0 3px 6px}
+#follow{color:var(--green);background:var(--pale);min-height:29px;padding:4px 11px}
+#follow[aria-pressed=true]{background:var(--green);color:white}
+#chatHistory{width:min(480px,calc(100% - 22px));padding:15px}
+#chatHistory[open]{display:flex;flex-direction:column;gap:10px}
+.historyPrefs{background:#f2f8f6;border-radius:12px;padding:10px 12px;overflow:auto;flex-shrink:0;max-height:42dvh}
+.historyPrefs .check{margin:3px 0 6px;font-size:13px}
+.historyPrefs p,.historyPrefs small,#chatPolicy{color:var(--sub);font-size:12px;line-height:1.65;margin:5px 0}
+#syncChatsNow{flex:none;padding:0 4px}
+#historyRows{overflow:auto;min-height:75px}
+.historyRow{display:flex;align-items:center;border-bottom:1px solid var(--line);gap:4px}
+.historyRow .openChat{display:grid;justify-content:stretch;flex:1;text-align:left;padding:12px 6px;gap:5px}
+.openChat>*{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
+.openChat span,.openChat small{font-weight:400;color:var(--sub)}
+.historyRow .danger{flex:none;font-size:12px}
+
+#historyBadge{font-size:10px;font-weight:500;color:var(--green);background:var(--pale);padding:1px 5px;border-radius:5px}
+#reader{overflow-anchor:none}
+#chat.responding #attachment,#chat.responding #suggestions{display:none}
+@media(max-width:355px){#sessionTitle{display:none}}

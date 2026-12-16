@@ -51,7 +51,7 @@ try{
     const box=await select();
     await web.mouse.click(box.x+x,box.y+19);
     await panel.waitForFunction(s=>document.querySelector('#prompt').value.includes(s),expected[i]);
-    assert.equal((await panel.innerText('#preview')).trim(),phrase);
+    assert.equal((await panel.innerText('#preview mark')).trim(),'“'+phrase+'”');
     assert.equal(await panel.locator('.answer').count(),0);
   }
   await panel.evaluate(async()=>{

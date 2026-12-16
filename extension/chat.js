@@ -4,6 +4,7 @@ import { ask, names, promptFor, checkProvider, aiRoute, AnswerConnectionError } 
 import {clipSize} from './clip-text.js';
 import { saveClip } from './library.js';
 import {usageLabel} from './usage.js';
+import {setupHistory,historyReference} from './chat-history.js';
 import {commands} from './commands.js';
 
 const labels = {quote:'划词', shot:'截图', page:'网址',paste:'粘贴的图片',element:'元素截图',region:'区域截图'};
@@ -11,10 +12,62 @@ const labelFor = item => labels[item.kind] || labels[item.type];
 const examples = {quote:'请解释这段文字。',shot:'请解释图片中的内容。',page:'请概括这篇网页的核心内容。'};
 let app, source, pending, active, busy = false, history = [], recentProvider, manual;
 
-export function setupChat(bindings) {
+let archive,thread,original,following=false;
+export async function setupChat(bindings,owner,session,syncAll) {
   app = bindings;
   refreshModel();
+  archive=await setupHistory(owner,session,resume,id=>{
+    if(id===thread&&!busy)$('reset').click();
+  },syncAll);
+  return archive;
 }
+function fresh(){
+  thread=null;original=null;history=[];following=false;recentProvider=null;
+  $('messages').replaceChildren();
+}
+function context(question,answer){
+  history=history.concat({role:'user',content:question},{role:'assistant',content:answer}).slice(-6);
+}
+function resume(rows){
+  if(busy)return false;
+  fresh();
+  source=null;
+  $('prompt').value='';
+  thread=rows[0].thread;
+  original=rows[0].reference;
+  if(original?.type==='shot')original=null;
+  for(const turn of rows){
+    const node=begin(turn.question,turn.reference,turn.model);
+    if(turn.answer){
+      complete({...turn,node});
+      context(turn.question,turn.answer);
+    }else node.textContent='未收到完整回答';
+    if(turn.interrupted)node.after(element('div','这次回答未完成','limitNote'));
+  }
+  following=true;
+  display();scrollToEnd();$('prompt').focus();
+  return true;
+}
+function prepare(question,model){
+  const continuing=following&&thread;
+  if(!continuing){
+    fresh();
+    thread=crypto.randomUUID();
+    original=source;
+  }
+  const reference=continuing?undefined:source;
+  return {id:crypto.randomUUID(),thread,time:Date.now(),question,model,reference:historyReference(reference)};
+}
+function finish(){
+  $('prompt').value='';
+  source=null;following=false;
+  display();scrollToEnd();
+}
+$('follow').onclick=()=>{
+  following=!following;
+  display();
+  $('prompt').focus();
+};
 function modelHint() {
   const provider = $('provider').value;
   const paid = provider === 'openai';
@@ -33,17 +86,22 @@ export function refreshModel() {
 function display() {
   const hasMessages = $('messages').childElementCount > 0;
   $('welcome').hidden = hasMessages || !!source;
-  $('session').hidden = !hasMessages && !source;
-  $('sessionTitle').textContent = source ? '基于' + labelFor(source) + '提问' : '当前对话';
+  $('sessionTitle').textContent = following?'继续对话':source ? '基于' + labelFor(source) + '提问' : hasMessages?'当前对话':'';
+  $('followBar').hidden=!hasMessages||!!source||busy;
+  $('follow').setAttribute('aria-pressed',String(following));
+  $('follow').textContent=following?'取消追问':'追问';
+  $('followHint').textContent=following?'将带上本轮对话的上下文':'直接发送将开启新对话';
   $('attachment').hidden = !source;
   $('suggestions').hidden = !source;
-  $('prompt').placeholder = source ? '想问什么？也可以直接发送…' : '输入问题或粘贴图片，Enter 发送…';
+  $('prompt').placeholder = following?'继续追问，Enter 发送…':source ? '想问什么？也可以直接发送…' : '输入问题或粘贴图片，Enter 发送…';
   $('shot').removeAttribute('src');
   $('shot').hidden = !source?.image;
   $('shot').classList.remove('large');
   if (source?.image) $('shot').src = source.image;
   $('sourceName').textContent = source ? labelFor(source) + (source.type === 'page' && source.title ? ' · ' + source.title : '') : '';
-  $('preview').textContent = source?.type === 'quote' ? source.text : source?.type === 'page' ? source.url : '';
+  $('preview').replaceChildren();
+  if(source?.type==='quote')$('preview').append(element('mark','“'+source.text+'”'));
+  else if(source?.type==='page')$('preview').textContent=source.url;
   $('includePage').hidden = source?.type !== 'page';
   $('includeText').checked = source?.type === 'page' && Boolean(source.text);
   $('excerpt').hidden = !$('includeText').checked;
@@ -55,8 +113,8 @@ $('provider').addEventListener('change',clearRetry);
 $('configure').addEventListener('submit',clearRetry);
 function attach(value) {
   clearRetry();
+  fresh();
   source = value;
-  history = [];
   display();
   $('prompt').focus();
   if(value?.commandId)useCommand(value.commandId).catch(handle);
@@ -67,6 +125,10 @@ export function attachQuote(value) {
 }
 function setBusy(value) {
   busy = value;
+  $('followBar').hidden=busy||!!source||!thread;
+  $('historyButton').disabled=busy;
+  $('chat').classList.toggle('responding',!!active);
+  $('chatSettings').disabled=busy;
   for (const node of all('[data-source],#suggestions button,#remove,#handoff,#includeText,#reset,#prompt')) node.disabled = value;
   $('provider').disabled = value || app.config.policy !== 'prefer';
   $('send').disabled = value && !active;
@@ -141,15 +203,31 @@ $('includeText').onchange = async () => {
   finally { setBusy(false); }
 };
 
-function scrollToEnd() { $('reader').scrollTop = $('reader').scrollHeight; }
+function scrollToEnd() {
+  const reader=$('reader');
+  reader.scrollTop=reader.scrollHeight;
+  // Don't hide the opening quote just to fit the usage line and action buttons.
+  const answer=Array.from($('messages').querySelectorAll('.answer')).at(-1);
+  if(!answer?.classList.contains('answer'))return;
+  const bubble=answer.previousElementSibling?.previousElementSibling;
+  if(!bubble?.classList.contains('question'))return;
+  const top=bubble.getBoundingClientRect().top;
+  const hidden=reader.getBoundingClientRect().top-top+6;
+  if(hidden>0&&answer.getBoundingClientRect().bottom-top+12<=reader.clientHeight)reader.scrollTop-=hidden;
+}
 function begin(question, reference, model) {
   clearRetry();
   const bubble = element('div',null,'question');
   if (reference) {
     let title = labelFor(reference);
-    if (reference.type === 'quote') title += ' · ' + reference.text.slice(0,70);
-    if (reference.type === 'page') title += (reference.text ? '与正文 · ' : ' · ') + reference.url;
-    bubble.append(element('small',title));
+    if(reference.type==='quote'){
+      const quoted=element('div',null,'quoted');
+      quoted.append(element('mark','“'+reference.text+'”'));
+      bubble.append(quoted);
+    }else{
+      if (reference.type === 'page') title += (reference.text ? '与正文 · ' : ' · ') + reference.url;
+      bubble.append(element('small',title));
+    }
   }
   bubble.append(question);
   const answer = element('div','思考中…','answer');
@@ -233,6 +311,7 @@ function reportFailure(node,error,{provider,route,partial,stream,modelId}) {
 }
 async function send(stream=true) {
   if (active) { active.abort(); return; }
+  if(!archive)return toast('正在打开历史记录，请稍候。');
   if (busy) return;
   const question = makeQuestion();
   if (!question) return toast('请输入问题，或添加一段网页内容。');
@@ -243,13 +322,17 @@ async function send(stream=true) {
   const route=aiRoute(provider,app.config);
   const modelId=app.config.openaiModel;
   let partial=false;
-  const reference = source;
-  const node = begin(question,reference,model);
-  if (recentProvider !== provider) history = [];
+  const turn=prepare(question,model);
+  const reference=original;
+  const node=begin(question,source,model);
+  if(recentProvider && recentProvider!==provider)history=[];
   recentProvider = provider;
   active = new AbortController();
   setBusy(true);
+  const policy=await archive.mode().catch(()=>{toast('无法读取对话保存设置，本次不保存。');return 'off'});
+  let completed=false;
   try {
+    await archive.save({...turn,answer:'',interrupted:true},policy,true);
     let info;
     await app.config.verifySource?.();
     const answer = await ask({provider,config:app.config,question,source:reference,history,stream,signal:active.signal,onInfo:value=>{info=value},onText:text => {
@@ -266,19 +349,23 @@ async function send(stream=true) {
       scrollToEnd();
       return;
     }
-    history = history.concat({role:'user',content:question},{role:'assistant',content:answer}).slice(-6);
+    context(question,answer);
+    completed=true;
+    await archive.save({...turn,answer},policy);
     complete({question,reference,model,answer,node});
     if(provider==='openai'){
       node.after(element('div',usageLabel(modelId,info?.usage),'usage'));
       if(info?.limited)node.after(element('div','已达输出上限，回答未完。可继续追问或调高上限。','limitNote'));
       scrollToEnd();
     }
-    $('prompt').value = '';
+    finish();
   } catch (e) {
     reportFailure(node,e,{provider,route,partial,stream,modelId});
   } finally {
+    if(!completed)await archive.save({...turn,answer:partial?node.textContent:'',interrupted:true},policy);
     active = null;
     setBusy(false);
+    if(completed)scrollToEnd();
     refreshModel();
     $('prompt').focus();
   }
@@ -294,9 +381,11 @@ $('prompt').onkeydown = e => {
 $('handoff').onclick = () => {
   const question = makeQuestion();
   if (!question) return toast('请先输入问题或添加引用。');
-  manual = {question,reference:source};
-  $('transfer').value = promptFor(question,source);
-  $('copyShot').hidden = !source?.image;
+  const reference=following?original:source;
+  manual = {question,reference};
+  const previous=following?history.map(x=>(x.role==='user'?'问':'答')+'：'+x.content).join('\n'):'';
+  $('transfer').value = (previous?previous+'\n\n':'')+promptFor(question,reference);
+  $('copyShot').hidden = !reference?.image;
   $('manualAnswer').value = '';
   $('manual').showModal();
 };
@@ -323,8 +412,11 @@ $('record').onclick = () => {
   const answer = $('manualAnswer').value.trim();
   if (!answer) return warn('请先粘贴回答。');
   const model = '手动录入';
-  const node = begin(manual.question,manual.reference,model);
+  const turn=prepare(manual.question,model);
+  const node=begin(manual.question,source,model);
+  context(manual.question,answer);
   complete({...manual,answer,node,model});
+  archive.mode().then(mode=>archive.save({...turn,answer},mode)).catch(handle);
   $('manual').close();
-  $('prompt').value = '';
+  finish();
 };
