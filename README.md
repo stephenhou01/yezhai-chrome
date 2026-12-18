@@ -2,7 +2,7 @@
 
 在网页选中文字，直接保存原文和出处，或用模型翻译、解释和总结。用记事本跟进待办，设置到期提醒。收藏和记事本先存本机，可选页摘云、百度网盘和 Dropbox。
 
-**[下载页摘 2.8.0（Chrome ZIP）](https://github.com/stephenhou01/yezhai-chrome/releases/download/v2.8.0/Yezhai-Chrome-2.8.0.zip)** · [版本记录](https://github.com/stephenhou01/yezhai-chrome/releases) · [账号中心](https://yezhai-chrome.vercel.app/) · [百度网盘 API 申请与配置](docs/baidu-netdisk.md)
+**[下载页摘 2.8.1（Chrome ZIP）](https://github.com/stephenhou01/yezhai-chrome/releases/download/v2.8.1/Yezhai-Chrome-2.8.1.zip)** · [版本记录](https://github.com/stephenhou01/yezhai-chrome/releases) · [账号中心](https://yezhai-chrome.vercel.app/) · [百度网盘 API 申请与配置](docs/baidu-netdisk.md)
 
 ## 第一次使用
 
@@ -16,9 +16,9 @@
 
 ## 对话和追问
 
-直接发送新问题会开启独立会话。选文在消息里带引号高亮，下面是完整提示词。点输入框上方的「追问」可接着问。点「历史对话」搜索、打开或删除旧会话。
+直接发送新问题会开启独立会话。选文在消息里带引号高亮，下面是完整提示词。点输入框上方的「追问」可接着问。打开「历史对话」标签页，按今天、昨天和更早浏览。搜索会高亮匹配词，点击结果可继续追问。选择「多选」可批量删除对话。
 
-默认先存本机，登录后将新对话以明文同步至页摘云（Neon）。点「历史对话」可关闭云同步，或取消「保留所有新对话」。切换电脑前点「一键同步」，再用相同账号登录。游客历史只保留在当前浏览器。
+默认先存本机，登录后将新对话以明文同步至页摘云（Neon）。点「历史对话 → 保存设置」可关闭云同步，或取消「保留所有新对话」。切换电脑前点「一键同步」，再用相同账号登录。游客历史只保留在当前浏览器。
 
 ## 一键同步
 

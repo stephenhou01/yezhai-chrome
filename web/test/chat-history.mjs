@@ -80,6 +80,7 @@ async function send(p,q){
 }
 async function list(p,n){
   await p.click('#historyButton');
+  await p.click('#historyOptions');
   await p.waitForFunction(n=>document.querySelectorAll('.openChat').length===n,n);
 }
 try{
@@ -109,7 +110,9 @@ try{
   const b=await open();
   await list(b,2);
   await b.fill('#historyQuery','多举个例子');
+  assert.equal(await b.textContent('.openChat mark'),'多举个例子');
   await b.click('.openChat');
+  assert.equal(await b.textContent('.historyHit'),'多举个例子');
   assert.equal(await b.locator('.question').count(),2);
   assert.equal(await b.textContent('.question mark'),'“'+quote+'”');
   await send(b,'再简练点');
@@ -117,10 +120,10 @@ try{
   await list(b,2);
   await b.uncheck('#syncChats');
   await b.waitForFunction(()=>document.querySelector('#historyState').textContent.includes('仅存本机'));
-  await b.click('#closeHistory');await send(b,'本地隐私问题');
+  await b.click('nav [data-view=chat]');await send(b,'本地隐私问题');
   await list(b,3);
   await b.uncheck('#retainChats');await b.waitForSelector('#syncChats:disabled');
-  await b.click('#closeHistory');await send(b,'不保存的内容');
+  await b.click('nav [data-view=chat]');await send(b,'不保存的内容');
   await list(b,3);
   assert(!/不保存的内容/.test(await b.innerText('#historyRows')));
   await b.check('#retainChats');await b.check('#syncChats');await b.click('#syncChatsNow');
@@ -129,11 +132,77 @@ try{
   assert(!JSON.stringify(calls).includes('不保存的内容'));
   assert.equal((await owner.call('chat-sync',{items:[],after:'0'})).items.length,4);
   await b.fill('#historyQuery','通风');
-  await b.click('.historyRow .danger');await b.click('.historyRow .danger');
+  await b.click('.deleteChat');await b.click('#historyAccept');
   await b.waitForFunction(()=>!document.querySelector('.historyRow'));
   await b.click('#syncChatsNow');
   await b.waitForFunction(()=>document.querySelector('#historyState').textContent.includes('上次同步'));
   assert.equal((await owner.call('chat-sync',{items:[],after:'0'})).items.filter(t=>!t.deleted).length,1);
+  // Continue on a different day and exercise a batch larger than the API's 12-turn limit.
+  await b.click('nav [data-view=chat]');
+  await b.evaluate(async id=>{
+    const db=await (await import('./chat-store.js')).openChatStore(id);
+    async function save(days,question,answer,thread=crypto.randomUUID()){
+      const d=new Date();
+      d.setDate(d.getDate()-days);
+      d.setHours(0,1,0,0);
+      await db.save({thread,id:crypto.randomUUID(),time:d.getTime(),question,answer,model:'测试'},'cloud');
+      return thread;
+    }
+    const thread=await save(6,'哪条路适合骑行？','沿河的小路');
+    await save(0,'下雨怎么办？','可以沿着有顶棚的步道散步。',thread);
+    await save(1,'如何给网页做笔记？','选择感兴趣的段落，使用页摘收藏。');
+    await save(4,'怎样理解城市里的通风廊道？','连接公园和河流的开放空间。');
+    for(let i=1;i<=14;i++)await save(2+i,'临时记录 '+i,'文字'.repeat(110)+'往前看 a+b[0] 往后看 <img src=x>');
+    db.close();
+  },owner.device.id);
+  await b.click('#historyButton');
+  await b.waitForSelector('#historyRows h2');
+  assert.deepEqual(await b.locator('nav button').allTextContents(),['提问','历史对话','收藏','记事本']);
+  assert.deepEqual(await b.locator('#historyRows h2').evaluateAll(nodes=>nodes.map(n=>n.firstChild.data)),['今天','昨天','更早']);
+  assert.match(await b.locator('#historyRows section').first().innerText(),/哪条路适合骑行/);
+  await b.click('#syncChatsNow');
+  await b.waitForFunction(()=>document.querySelector('#historyState').textContent.includes('上次同步'));
+  await b.screenshot({path:'../.build/grouped.png'});
+  for(const width of [290,320,360,370,391,421,458,550]){
+    await b.setViewportSize({width,height:705});
+    assert(await b.evaluate(()=>['header','nav','#chatHistory','#historyRows'].every(s=>{
+      const e=document.querySelector(s);
+      return e.scrollWidth<=e.clientWidth+1;
+    })),'width '+width);
+  }
+  await b.setViewportSize({width:412,height:735});
+  await b.fill('#historyQuery','A+b[0]');
+  assert.equal(await b.locator('#historyRows mark').count(),14);
+  assert.match(await b.locator('.openChat').first().innerText(),/往前看 a\+b\[0\] 往后看/);
+  assert.equal(await b.locator('#historyRows img').count(),0);
+  await b.click('#historySelect');
+  await b.locator('.openChat').first().click();
+  assert(await b.locator('#historyAll').evaluate(e=>e.indeterminate));
+  await b.fill('#historyQuery','收藏');
+  assert(await b.isDisabled('#historyDelete'));
+  await b.fill('#historyQuery','A+b[0]');
+  await b.check('#historyAll');
+  assert.equal(await b.locator('.historyRow input:checked').count(),14);
+  await b.screenshot({path:'../.build/multi.png'});
+  await b.click('#historyDelete');
+  assert.match(await b.innerText('#historyWarning'),/14 段对话/);
+  await b.click('#historyCancel');
+  assert.equal(await b.locator('.openChat').count(),14);
+  await b.click('#historyDelete');await b.click('#historyAccept');
+  await b.waitForFunction(()=>!document.querySelector('.historyRow'));
+  await b.fill('#historyQuery','');
+  assert.equal(await b.locator('.openChat').count(),5);
+  await b.click('#syncChatsNow');
+  await b.waitForFunction(()=>document.querySelector('#historyState').textContent.includes('上次同步'));
+  assert(calls.every(c=>c.items.length<=12));
+  assert.equal(calls.flatMap(c=>c.items).filter(x=>x.deleted).length,15);
+  await a.click('#syncChatsNow');
+  await a.waitForFunction(()=>document.querySelectorAll('.openChat').length===4);
+  assert.doesNotMatch(await a.innerText('#historyRows'),/临时记录|本地隐私/);
+  await a.click('#accountButton');await a.click('#chatSettings');
+  await a.waitForSelector('#retainChats:visible');
+  assert.equal(await a.getAttribute('#historyButton','aria-current'),'page');
+  console.log('Grouped by local last turn, literal search, context, narrow widths, cancel and multi-page deletion passed');
   const guest=await open(false);await send(guest,'游客问题');await list(guest,1);
   assert(await guest.isDisabled('#syncChats'));
   assert.deepEqual(errors,[]);

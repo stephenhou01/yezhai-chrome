@@ -1,4 +1,4 @@
-import { $, all, action, element, decorate, handle, copy, toast, warn } from './ui.js';
+import { $, all, highlight, action, element, decorate, handle, copy, toast, warn } from './ui.js';
 import { getQuote, getShot, getPage, pageText, shareURL, pastedImage } from './source.js';
 import { ask, names, promptFor, checkProvider, aiRoute, AnswerConnectionError } from './ai.js';
 import {clipSize} from './clip-text.js';
@@ -28,7 +28,7 @@ function fresh(){
 function context(question,answer){
   history=history.concat({role:'user',content:question},{role:'assistant',content:answer}).slice(-6);
 }
-function resume(rows){
+function resume(rows,pattern){
   if(busy)return false;
   fresh();
   source=null;
@@ -45,7 +45,20 @@ function resume(rows){
     if(turn.interrupted)node.after(element('div','这次回答未完成','limitNote'));
   }
   following=true;
-  display();scrollToEnd();$('prompt').focus();
+  display();scrollToEnd();$('prompt').focus({preventScroll:true});
+  if(pattern){
+    for(const block of all('#messages .question,#messages .answer')){
+      const walker=document.createTreeWalker(block,NodeFilter.SHOW_TEXT);
+      const matches=[];
+      while(walker.nextNode())if(pattern.test(walker.currentNode.data))matches.push(walker.currentNode);
+      for(const node of matches){
+        const fragment=highlight(document.createDocumentFragment(),node.data,pattern);
+        for(const mark of fragment.querySelectorAll('mark'))mark.className='historyHit';
+        node.replaceWith(fragment);
+      }
+    }
+    $('messages').querySelector('.historyHit')?.scrollIntoView({block:'center'});
+  }
   return true;
 }
 function prepare(question,model){

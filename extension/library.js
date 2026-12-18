@@ -1,6 +1,6 @@
 import {clipHeading,clipSize,preview,searchPattern} from './clip-text.js';
 import {isExcerpt} from './excerpt.js';
-import { $, action, element, handle, toast, warn, copy } from './ui.js';
+import { $, highlight, action, element, handle, toast, warn, copy } from './ui.js';
 import { authorize, dropbox, readLegacyDropbox, DropboxError } from './dropbox.js';
 import {syncSelected,enabled,connection,syncStatus,clipTargets,syncAll,resetGuestDropbox} from './destinations.js';
 import {pendingClips} from './drives.js';
@@ -203,22 +203,6 @@ $('disconnect').onclick = async () => {
 };
 
 // Keep literal page text out of HTML parsing, including search matches.
-function highlight(node,text,pattern){
-  if(!pattern){node.append(text);return node}
-  let offset=0;
-  let start=-1;
-  for(const match of text.matchAll(new RegExp(pattern.source,'giu'))){
-    if(start<0 || match.index!==offset){
-      if(start>=0)node.append(element('mark',text.slice(start,offset)));
-      if(match.index>offset)node.append(text.slice(offset,match.index));
-      start=match.index;
-    }
-    offset=match.index+match[0].length;
-  }
-  if(start>=0)node.append(element('mark',text.slice(start,offset)));
-  node.append(text.slice(offset));
-  return node;
-}
 function showDetail(details,item,excerpt,pattern){
   const hasURL=/^https?:\/\//i.test(item.url);
   if(!excerpt && item.question)details.append(highlight(element('p',null,'clipQuestion'),item.question,pattern));

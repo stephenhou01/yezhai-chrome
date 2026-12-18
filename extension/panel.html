@@ -12,7 +12,7 @@
 <body>
 <header aria-busy="true">
   <div class="brand"><img src="icon48.png" alt="" width="29" height="29">页摘</div>
-  <nav><button disabled data-view="chat" aria-current="page">提问</button><button disabled data-view="library">收藏</button><button disabled data-view="notes">记事本</button></nav>
+  <nav><button disabled data-view="chat" aria-current="page">提问</button><button disabled data-view="chatHistory" id="historyButton">历史对话</button><button disabled data-view="library">收藏</button><button disabled data-view="notes">记事本</button></nav>
   <button disabled id="accountButton" title="账号与同步" aria-label="账号与同步" class="icon portrait"></button>
   <button disabled data-view="settings" class="icon" data-icon="settings" title="设置" aria-label="设置"></button>
 </header>
@@ -23,7 +23,7 @@
   <button id="manualZip" class="link" hidden>手动下载 ZIP</button>
 </section>
 <main id="chat">
-  <div id="session" class="bar"><button id="historyButton">历史对话<small id="historyBadge"></small></button><span id="sessionTitle">新问题</span><button id="reset" data-icon="plus">新对话</button></div>
+  <div id="session" class="bar"><small id="historyBadge"></small><span id="sessionTitle">新问题</span><button id="reset" data-icon="plus">新对话</button></div>
   <div class="scroll" id="reader">
     <section id="welcome">
       <svg class="art" viewBox="0 0 148 106" aria-hidden="true">
@@ -71,6 +71,35 @@
     </div>
     <div class="bar" id="below"><span id="modelHint"></span><button id="handoff">手动问答</button></div>
   </footer>
+</main>
+<main id="chatHistory" class="pane" hidden aria-labelledby="historyHeading">
+  <div class="row">
+    <h1 id="historyHeading">历史对话</h1>
+    <div class="actions">
+      <button id="syncChatsNow" class="link" data-icon="sync">一键同步</button>
+      <button id="historySelect" class="secondary" aria-pressed="false">多选</button>
+    </div>
+  </div>
+  <div class="row historyMeta">
+    <small id="historyState" role="status"></small>
+    <button id="historyOptions" aria-expanded="false" aria-controls="historyPrefs">保存设置</button>
+  </div>
+  <section id="historyPrefs" hidden>
+    <label class="check"><input id="retainChats" type="checkbox">保留所有新对话</label>
+    <label class="check"><input id="syncChats" type="checkbox">同步至页摘云（Neon）</label>
+    <p>保留问题、选文和回答，不保存原图或整页正文。云端明文保存，删除会随同步生效。关闭不清除旧记录。</p>
+  </section>
+  <input id="historyQuery" type="search" maxlength="512" placeholder="搜索选文、问题、回答或网址…" aria-label="搜索历史对话">
+  <div class="row" id="historyBatch" hidden>
+    <label class="check"><input id="historyAll" type="checkbox">全选</label>
+    <span id="historySelected" role="status"></span>
+    <button class="danger" id="historyDelete" disabled>删除所选</button>
+  </div>
+  <section id="historyConfirm" hidden>
+    <p id="historyWarning" role="alert"></p>
+    <div class="actions"><button id="historyCancel">取消</button><button class="danger" id="historyAccept">确认删除</button></div>
+  </section>
+  <div id="historyRows"></div>
 </main>
 <main id="library" class="pane" hidden>
   <div class="row"><h1>我的收藏</h1><button id="librarySettings">同步设置</button><button id="sync"><span class="clipIndicator" aria-hidden="true"></span>一键同步</button></div>
@@ -383,17 +412,6 @@
   <p id="gateError" class="error" role="alert"></p>
   <div class="actions"><button type="button" data-close>取消</button><button id="unlockButton" class="primary" type="submit">导入</button></div>
 </form></dialog>
-<dialog id="chatHistory" aria-labelledby="historyHeading">
-  <div class="row"><h2 id="historyHeading">历史对话</h2><button class="icon" id="closeHistory" data-icon="close" aria-label="关闭历史对话"></button></div>
-  <div class="historyPrefs">
-    <label class="check"><input id="retainChats" type="checkbox">保留所有新对话</label>
-    <label class="check"><input id="syncChats" type="checkbox">同步至页摘云（Neon）</label>
-    <p>保留问题、选文和回答，不保存原图或整页正文。云端明文保存，删除会随同步生效。关闭不清除旧记录。</p>
-    <div class="row"><small id="historyState" role="status"></small><button id="syncChatsNow" class="link">一键同步</button></div>
-  </div>
-  <input id="historyQuery" type="search" placeholder="搜索选文、问题或回答…" aria-label="搜索历史对话">
-  <div id="historyRows"></div>
-</dialog>
 <dialog id="manual">
   <h2>手动问答</h2><p>未确认百炼直连权限时，可复制到已配置 Token Plan 的 Qoder 等工具，手动提问，粘贴回答后收藏。图片需单独粘贴。</p>
   <textarea id="transfer" aria-label="待复制的问题" rows="4" readonly></textarea>

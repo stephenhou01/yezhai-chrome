@@ -50,11 +50,19 @@ export async function openChatStore(owner) {
     const cloud=new Blob([JSON.stringify(item)]).size<=480000 && initialMode==='cloud'&&current==='cloud';
     await run('readwrite',s=>put(s,{...item,cloud,...(draft?{draft:true}:{}),...(cloud&&!draft?{pending:1}:{})},true));
   }
-  async function erase(thread){
-    const upload=await mode()==='cloud';
-    await run('readwrite',s=>remove(s,thread,upload));
+  // Commit all turns and deletion markers together. A concurrent preference
+  // change must never convert a local deletion into a cloud deletion.
+  async function erase(threads,expectedMode){
+    await run('readwrite',(s,m)=>{
+      const r=m.get('mode');
+      r.onsuccess=()=>{
+        const current=r.result||(signed?'cloud':'local');
+        if(current!==expectedMode){s.transaction.abort();return}
+        for(const thread of threads)remove(s,thread,current==='cloud');
+      };
+    });
   }
-  async function sync(api){
+  async function sync(api,onDeleted){
     if(!signed||await mode()!=='cloud')return;
     let more=true;
     while(more && await mode()==='cloud'){
@@ -66,6 +74,7 @@ export async function openChatStore(owner) {
       const page=await api({items,after});
       if(!Array.isArray(page.items)||typeof page.after!=='string'||!/^\d+$/.test(page.after)||
         (page.more&&BigInt(page.after)<=BigInt(after)))throw Error('历史记录同步未确认');
+      const deleted=new Set(page.items.filter(x=>x.deleted).map(x=>x.thread));
       await run('readwrite',(s,m)=>{
         for(const item of items){
           const r=s.get([item.thread,item.id]);
@@ -73,12 +82,12 @@ export async function openChatStore(owner) {
             if(r.result?.pending){const row=r.result;delete row.pending;s.put(row)}
           };
         }
-        const deleted=new Set(page.items.filter(x=>x.deleted).map(x=>x.thread));
         for(const thread of deleted)remove(s,thread,false);
         for(const item of page.items)if(!deleted.has(item.thread))put(s,{...item,cloud:true},false);
         m.put(page.after,'cursor');
         m.put(Date.now(),'last');
       });
+      if(deleted.size)onDeleted?.([...deleted]);
       more=page.more||batch.length===12||items.length<batch.length;
     }
   }

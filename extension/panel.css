@@ -162,7 +162,7 @@ dialog p{margin:8px 0 12px;white-space:pre-line}
 dialog::backdrop{background:#0e2b3459;backdrop-filter:blur(3px)}
 .error{color:var(--warn)}
 #retryAnswer{margin-top:9px;font-size:12px}
-#toast{position:fixed;pointer-events:none;bottom:8px;max-width:90%;left:50%;transform:translateX(-50%);background:#193a36;color:white;border-radius:9px;font-size:13px;padding:10px 15px;width:max-content;box-shadow:0 4px 14px #01252120}
+#toast{position:fixed;z-index:3;pointer-events:none;bottom:8px;max-width:90%;left:50%;transform:translateX(-50%);background:#193a36;color:white;border-radius:9px;font-size:13px;padding:10px 15px;width:max-content;box-shadow:0 4px 14px #01252120}
 @media(max-width:340px){header{padding:0 6px 0 10px}.brand{gap:5px;font-size:15px}nav{gap:0}nav button{padding:0 6px}.tools button.icon{width:29px}#provider{max-width:106px}#send{margin-left:4px}footer{padding-inline:9px}.pane{padding:15px 12px}}
 @media(max-height:580px){.art{display:none}#welcome{padding-block:10px}#welcome p{margin:4px 0 10px}.sources button{min-height:58px;gap:3px}#setup{margin-top:6px}#prompt{height:54px}}
 #syncControls{border:0;padding:0;margin:16px 0;min-width:0}
@@ -376,20 +376,54 @@ nav button{white-space:nowrap}
 #followBar{padding:0 3px 6px}
 #follow{color:var(--green);background:var(--pale);min-height:29px;padding:4px 11px}
 #follow[aria-pressed=true]{background:var(--green);color:white}
-#chatHistory{width:min(480px,calc(100% - 22px));padding:15px}
-#chatHistory[open]{display:flex;flex-direction:column;gap:10px}
-.historyPrefs{background:#f2f8f6;border-radius:12px;padding:10px 12px;overflow:auto;flex-shrink:0;max-height:42dvh}
-.historyPrefs .check{margin:3px 0 6px;font-size:13px}
-.historyPrefs p,.historyPrefs small,#chatPolicy{color:var(--sub);font-size:12px;line-height:1.65;margin:5px 0}
-#syncChatsNow{flex:none;padding:0 4px}
-#historyRows{overflow:auto;min-height:75px}
-.historyRow{display:flex;align-items:center;border-bottom:1px solid var(--line);gap:4px}
-.historyRow .openChat{display:grid;justify-content:stretch;flex:1;text-align:left;padding:12px 6px;gap:5px}
-.openChat>*{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:0}
-.openChat span,.openChat small{font-weight:400;color:var(--sub)}
-.historyRow .danger{flex:none;font-size:12px}
-
 #historyBadge{font-size:10px;font-weight:500;color:var(--green);background:var(--pale);padding:1px 5px;border-radius:5px}
 #reader{overflow-anchor:none}
 #chat.responding #attachment,#chat.responding #suggestions{display:none}
 @media(max-width:355px){#sessionTitle{display:none}}
+
+/* History */
+#chatHistory{display:flex;flex-direction:column;gap:10px;padding-bottom:0}
+#chatHistory>.row{flex:none}
+#chatHistory .actions{margin:0;gap:4px}
+#chatHistory button:not(.openChat){white-space:nowrap;flex-shrink:0}
+#chatHistory .historyMeta{margin:-9px 0 -6px}
+#historyOptions{font-size:12px;color:var(--green);padding-inline:5px}
+#historyOptions[aria-expanded=true]{background:var(--pale)}
+#historyOptions::after{content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+#historyOptions[aria-expanded=true]::after{transform:translateY(2px) rotate(225deg)}
+#historyPrefs{background:#f2f8f6;border-radius:12px;padding:10px 12px;overflow:auto;flex:none;max-height:35dvh}
+#historyPrefs .check{margin:3px 0 6px;font-size:13px}
+#historyPrefs p,#historyState,#chatPolicy{color:var(--sub);font-size:12px;line-height:1.6}
+#historyQuery{flex:none}
+#historyBatch{background:var(--bg);padding:3px 6px 3px 10px;border-radius:9px;font-size:13px;color:var(--sub)}
+#historyBatch label{margin:0;align-items:center;cursor:pointer}
+#historyBatch input{margin:0}
+#historyConfirm{background:#fff3ee;border-radius:10px;padding:9px 12px 5px;flex:none}
+#historyConfirm p{color:var(--warn);line-height:1.6}
+#historyConfirm .actions{justify-content:flex-end}
+#historyAccept{color:white;background:var(--warn);min-height:30px}
+#historyRows{overflow:auto;min-height:85px;flex:1;scrollbar-width:thin;padding:0 1px 16px}
+#historyRows>p{text-align:center;margin:32px 0}
+#historyRows h2{position:sticky;top:0;z-index:1;background:var(--paper);color:var(--green);font-size:14px;display:flex;align-items:center;gap:8px;margin:0;padding:10px 0 7px;border-bottom:1px solid var(--line)}
+#historyRows h2 small{font-size:12px;font-weight:500;color:var(--sub)}
+.historyRow{display:flex;align-items:center;border-bottom:1px solid #e8eeee;gap:6px}
+.historyRow:last-child{border-bottom:none}
+.historyRow .openChat{display:grid;justify-content:stretch;flex:1;text-align:left;padding:12px 6px 12px 1px;gap:5px;min-width:0;color:var(--ink);white-space:normal}
+.openChat>*{min-width:0;overflow:hidden}
+.openChat strong{white-space:nowrap;text-overflow:ellipsis;font-size:14px}
+.openChat span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-height:1.65;overflow-wrap:anywhere;font-size:13px;font-weight:400}
+.openChat small{color:var(--sub);font-size:12px;font-weight:400}
+.historyRow mark{background:#ffeb98;color:#402e07;border-radius:3px}
+.historyRow .icon{color:var(--sub)}
+.historyRow .icon:hover{color:var(--warn);background:#fff3ee}
+.historyRow:has(:checked){background:var(--pale)}
+.historyRow input[type=checkbox]{margin:0 4px;cursor:pointer}
+#historyRows[inert]{opacity:.66}
+#session{padding-left:16px;gap:8px}
+#sessionTitle{margin-right:auto}
+nav{gap:2px}
+@media(max-width:450px){header{padding-inline:8px}nav{gap:0}nav button{padding-inline:5px}}
+@media(max-width:369px){.brand{font-size:0;gap:0}nav button{padding-inline:6px}}
+@media(max-width:339px){header{padding-inline:4px}nav button{font-size:13px;padding-inline:4px}#chatHistory{padding-inline:12px}#chatHistory h1{font-size:19px}#syncChatsNow{padding-inline:4px}}
+@media(max-width:305px){header .brand{display:none}nav button{padding-inline:3px}#syncChatsNow svg{display:none}}
+#messages mark.historyHit{background:#ffbc51;color:#2b220e;padding:0 1px;border-radius:3px}

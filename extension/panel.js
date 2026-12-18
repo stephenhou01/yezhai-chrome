@@ -181,6 +181,7 @@ function show(view,revealId) {
     if (button.dataset.view === view) button.setAttribute('aria-current','page');
     else button.removeAttribute('aria-current');
   }
+  chatHistory.viewChanged(view,revealId);
   if (view === 'library') reloadClips(revealId).catch(handle);
   if (view === 'notes') refreshNotes().catch(handle);
   if (view === 'settings') configure();
@@ -237,6 +238,7 @@ $('configure').onsubmit = async event => {
 
 const openPreferences=()=>{show('settings');$('aiTab').click()};
 const chatHistory=await setupChat({config:active,access,openSettings:openPreferences},vault.owner,session,syncAll);
+$('chatSettings').onclick=()=>show('chatHistory','settings');
 $('setup').hidden=configured();
 $('setup').onclick=openPreferences;
 function openAccount(){show('settings');$('accountTab').click();$('settings').scrollTop=0}

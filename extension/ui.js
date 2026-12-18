@@ -74,3 +74,20 @@ export function action(text, icon, callback) {
   button.onclick = callback;
   return button;
 }
+
+export function highlight(node,text,pattern){
+  if(!pattern){node.append(text);return node}
+  let offset=0;
+  let start=-1;
+  for(const match of text.matchAll(new RegExp(pattern.source,'giu'))){
+    if(start<0 || match.index!==offset){
+      if(start>=0)node.append(element('mark',text.slice(start,offset)));
+      if(match.index>offset)node.append(text.slice(offset,match.index));
+      start=match.index;
+    }
+    offset=match.index+match[0].length;
+  }
+  if(start>=0)node.append(element('mark',text.slice(start,offset)));
+  node.append(text.slice(offset));
+  return node;
+}
