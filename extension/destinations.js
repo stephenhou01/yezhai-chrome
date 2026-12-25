@@ -1,7 +1,9 @@
+import {scheduleDue,setupSchedule} from './sync-schedule.js';
 import {$,handle,toast,element} from './ui.js';
 import {openStore} from './store.js';
-import {syncCloud,request} from './cloud.js';
+import {syncCloud,request,sessionExpired,expiredMessage} from './cloud.js';
 import {syncDrive} from './drives.js';
+  import {drivePass,showPass} from './drive-pass.js';
 
 export let notes;
 const providers=['cloud','dropbox','baidu'];
@@ -60,8 +62,9 @@ const update=(type,p,on)=>{
   syncBox(p);
   if(type==='clip')document.dispatchEvent(new Event('clip-progress'));
   const active=providers.filter(key=>enabled('note',key)&&bindings[key]).map(key=>names[key]);
+  document.dispatchEvent(new Event('sync-targets'));
   $('noteTargets').textContent=active.length?active.join(' · '):'仅本机';
-  $('noteSync').disabled=!active.length;
+  $('noteSync').disabled=sessionExpired||!active.length;
 };
 const reconnect=new Set();
 let connectionsUnavailable=false;
@@ -106,7 +109,7 @@ export function connection(p,binding,sync,expired=false){
     $(p+'Link').textContent='待确认';
     return;
   }
-  $(p+'Link').textContent=sharedDrives.has(p)?'邀请人':binding?'已连接':p==='cloud'?'登录':'去授权';
+  $(p+'Link').textContent=p==='cloud'&&sessionExpired?'重新登录':sharedDrives.has(p)?'邀请人':binding?'已连接':p==='cloud'?'登录':'去授权';
 }
 export async function resetGuestDropbox(binding){
   await vault.commitDrive('dropbox',binding,false);
@@ -123,6 +126,7 @@ export async function setDrive(p,on){
   syncBox(p);
   try{
     if(session)await verifySource();
+    if(on)await drivePass(session,request).requireWrite();
     if(p==='baidu')await baiduChange(on,binding);
     else await vault.commitDrive(p,binding,on);
     if(binding!==bindings[p])return;
@@ -140,30 +144,51 @@ export async function setDrive(p,on){
 }
 let requestSync,syncAfterChange=false;
 export function syncAll(){
+  if(sessionExpired){toast(expiredMessage);return false}
   syncAfterChange=changing.size>0;
   if(!syncAfterChange)requestSync?.(true);
 }
 export function scheduleSync(account,dropbox,baidu,refreshClips,chatHistory){
-  const interval=10*60*1000;
   const channel=new BroadcastChannel('yezhai-sync-'+vault.owner);
-  channel.onmessage=()=>{
+  let timer,active=false,manualQueued=false,initial=true,revision=0,retryAfter=0;
+  const available=()=>!!session||providers.some(p=>enabled('clip',p)||enabled('note',p));
+  const display=setupSchedule(vault,()=>{
+    channel.postMessage('schedule');
+    arm().catch(handle);
+    toast('定时同步设置已保存');
+  },handle);
+  async function read(){
+    const [plan,last]=await Promise.all([vault.get('syncSchedule'),vault.get('lastSyncCheck')]);
+    return {plan,due:scheduleDue(plan,last,Date.now())};
+  }
+  async function arm(){
+    const generation=++revision;
+    clearTimeout(timer);
+    const {plan,due}=await read();
+    if(generation!==revision)return;
+    display(plan,due,sessionExpired,available());
+    if(active||sessionExpired||due===null||!available()||!navigator.onLine)return;
+    timer=setTimeout(()=>requestSync(),Math.max(0,Math.min(Math.max(due,retryAfter)-Date.now(),3600000)));
+  }
+  const update=()=>arm().catch(handle);
+  channel.onmessage=({data})=>{
+    update();
+    if(data!=='complete')return;
     refreshClips().catch(handle);
     notifyNotes();
     document.dispatchEvent(new Event('sync-complete'));
   };
-  let timer,active=false,manualQueued=false,initial=true;
   requestSync=async(manual=false)=>{
+    if(sessionExpired)return;
     if(active){if(manual)manualQueued=true;return}
     active=true;
     clearTimeout(timer);
-    let delay=interval;
     try{
-      // One deadline across panels. Reopening or reconnecting cannot bypass it.
+      // Re-read inside the shared lock so another window can claim the same deadline only once.
       await navigator.locks.request('yezhai-cycle-'+vault.owner,async()=>{
-        if(!session&&!providers.some(p=>enabled('clip',p)||enabled('note',p)))return;
-        const now=Date.now(),last=await vault.get('lastSyncCheck');
-        if(!manual&&last&&Math.abs(now-last)<interval){
-          delay=interval-Math.max(0,now-last);
+        if(sessionExpired||!available())return;
+        const {due}=await read();
+        if(!manual&&(due===null||Date.now()<due)){
           if(initial&&account)await account.refresh();
           return;
         }
@@ -172,32 +197,38 @@ export function scheduleSync(account,dropbox,baidu,refreshClips,chatHistory){
           if(manual)toast('当前离线，数据已保存在本机');
           return;
         }
-        await vault.put('lastSyncCheck',now);
+        await vault.put('lastSyncCheck',Date.now());
+        channel.postMessage('checked');
         if(account){
           const [clipsOK,notesOK]=await Promise.all([account.syncAccount(),cloudNotes(),chatHistory.sync()]);
-          if(!clipsOK||!notesOK)return;
+          if(sessionExpired||!clipsOK||!notesOK)return;
         }
         await Promise.all([dropbox(),baidu()]);
         channel.postMessage('complete');
-        delay=Math.max(1000,interval-(Date.now()-now));
       });
     }catch(error){
+      retryAfter=Date.now()+60000;
       if(manual)toast(error.message||'同步未完成，数据已保存在本机。');
     }finally{
       active=false;
       initial=false;
       if(manualQueued){manualQueued=false;requestSync(true)}
-      else timer=setTimeout(requestSync,delay);
+      else update();
     }
   };
-  window.addEventListener('online',()=>requestSync());
-  requestSync();
+  for(const event of ['online','offline','pageshow'])window.addEventListener(event,update);
+  for(const event of ['login-expired','visibilitychange','sync-targets'])document.addEventListener(event,update);
+  const afterLogin=sessionStorage.getItem('syncAfterLogin')===vault.owner;
+  sessionStorage.removeItem('syncAfterLogin');
+  update();
+  requestSync(afterLogin);
 }
 export async function prepareSync(local,login,anonymous,drives,config){
   connectionsUnavailable=!!config.connectionsUnavailable;
   verifySource=config.verifySource;
   for(const p of config.pausedDrives||[])pausedDrives.add(p);
   vault=local;session=login;guest=anonymous;
+  showPass(session,request);
   notes=await openStore(local.owner,true);
   dropboxKey='clip-dropbox';
   if(session){
@@ -215,7 +246,7 @@ export async function prepareSync(local,login,anonymous,drives,config){
     }
     const section=$('destinations');
     section.querySelector('h2').textContent='同步与备份';
-    section.querySelector('p').textContent='收藏和记事本先存本机。侧栏打开时约每 10 分钟检查并同步变更，点击一键同步可立即更新。';
+    section.querySelector('p').textContent='收藏和记事本先存本机。登录后同步一次，之后按下方设置同步。';
     section.querySelector('p:last-child').textContent='备份为明文，网盘持有人可读取。关闭会保留旧文件。备份选择按账号和设备保存。';
   }
   const feedback=element('p');
@@ -253,13 +284,13 @@ export async function prepareSync(local,login,anonymous,drives,config){
   update('clip','dropbox',drives.dropbox&&dropboxKey?((await vault.get(dropboxKey))??!session):false);
   for(const p of providers){
     selected['grant-'+p]=await vault.get('grant-'+p);
-    $(p+'Link').onclick=()=>p==='cloud'?(session?$('accountTab'):$('signIn')).click():$(p==='dropbox'?'cloudTab':'baiduTab').click();
+    $(p+'Link').onclick=()=>p==='cloud'?(sessionExpired?$('reauth'):session?$('accountTab'):$('signIn')).click():$(p==='dropbox'?'cloudTab':'baiduTab').click();
   }
   connection('cloud',session?.id,!!session && await local.get('cloudEnabled'));
   connection('dropbox',drives.dropbox?.account);
   connection('baidu',drives.baidu?.binding,drives.baidu?.sync);
   $('noteSync').onclick=$('syncAll').onclick=()=>{
-    syncAll();
+    if(syncAll()===false)return;
     toast('已请求同步已开启的内容');
   };
   $('noteSettings').onclick=$('librarySettings').onclick=()=>{
@@ -269,6 +300,7 @@ export async function prepareSync(local,login,anonymous,drives,config){
 }
 const cloudState={};
 export function reportCloud(type,state){
+  if(sessionExpired)return syncStatus('cloud',expiredMessage,true);
   cloudState[type]=state;
   const states=Object.values(cloudState);
   if(states.includes('failed'))syncStatus('cloud','部分内容未同步，请检查网络和登录状态。',true);
@@ -307,6 +339,7 @@ async function verifyLogin(){
   await verifySource();
 }
 export async function snapshotSource(){
+  await drivePass(session,request).requireWrite();
   if(!session)return vault;
   const clips=[];
   let after=0;
@@ -354,6 +387,7 @@ async function backupNeon(provider,connect,binding,isNote){
   }
 }
 export async function syncSelected(provider,connect,binding,clips){
+  if(clips||enabled('note',provider))await drivePass(session,request).requireWrite();
   let remote;
   const drive=()=>remote??=connect();
   if(session){

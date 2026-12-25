@@ -1,0 +1,205 @@
+.sources {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+}
+.sources button {
+  padding: 4px;
+  white-space: nowrap;
+  letter-spacing: 0;
+}
+.sources [data-fill] {
+  background: var(--pale);
+  color: var(--green);
+  border-color: #97c5b8;
+}
+#fill {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ff-body {
+  overflow: auto;
+  padding: 15px 16px 22px;
+  flex: 1;
+  scrollbar-width: thin;
+}
+#fill h2 {
+  font-size: 18px;
+}
+#fill h3 {
+  font-size: 14px;
+  margin: 16px 0 7px;
+}
+#fill .bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 32px;
+  padding: 0;
+  border: none;
+}
+#fill small,
+#fill .ff-hint {
+  color: var(--sub);
+  font-size: 12px;
+}
+.ff-tabs,
+.ff-chips {
+  display: flex;
+  gap: 4px;
+  margin: 8px 0 12px;
+  flex-wrap: wrap;
+}
+.ff-tabs {
+  background: var(--bg);
+  padding: 4px;
+  border-radius: 10px;
+}
+.ff-tabs button {
+  flex: 1;
+  white-space: nowrap;
+  padding: 4px;
+  font-size: 13px;
+}
+#fill .chosen {
+  background: var(--pale);
+  color: var(--green);
+  font-weight: 650;
+}
+#fill .ff-tabs .chosen {
+  background: var(--paper);
+  box-shadow: 0 1px 4px #203d4020;
+}
+.ff-chips button {
+  font-size: 12px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  min-height: 29px;
+  padding: 3px 8px;
+}
+.ff-scan,
+.ff-item {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.ff-note {
+  background: var(--pale);
+  border-radius: 10px;
+  padding: 12px;
+  color: var(--green);
+  margin: 9px 0 12px;
+  font-size: 13px;
+}
+.ff-item,
+.ff-footer,
+#fill .ff-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.ff-item > .ff-check {
+  margin: 0;
+  flex-shrink: 0;
+  max-width: 40%;
+}
+.ff-value {
+  flex: 1;
+  text-align: left;
+  display: block;
+  color: var(--ink);
+  padding: 4px;
+  overflow-wrap: anywhere;
+}
+.ff-value small {
+  display: block;
+}
+.ff-footer {
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  justify-content: space-between;
+}
+.ff-footer .primary {
+  flex: 1;
+  min-height: 40px;
+}
+#fill .ff-dice {
+  font-size: 23px;
+  line-height: 1;
+  padding: 2px 5px;
+  color: var(--green);
+}
+.ff-edit {
+  margin-top: 11px;
+}
+.ff-edit .ff-item {
+  border: 0;
+  padding: 3px 0;
+}
+#fill textarea {
+  border-color: #6ea999;
+  padding: 12px;
+  margin: 9px 0;
+  min-height: 86px;
+}
+#fill .ff-hint {
+  margin-top: 12px;
+}
+#fill dialog {
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  width: min(94%, 400px);
+  max-height: 92dvh;
+  overflow: auto;
+  background: var(--paper);
+  color: var(--ink);
+  padding: 16px;
+}
+#fill dialog::backdrop {
+  background: #12282552;
+}
+#fill dialog input,
+#fill dialog select {
+  margin: 6px 0;
+}
+#fill dialog .ff-footer {
+  margin-top: 10px;
+  padding: 10px 0 0;
+}
+.ff-opts {
+  max-height: 34dvh;
+  overflow: auto;
+}
+.ff-opts button {
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+}
+.ff-error {
+  color: var(--warn);
+}
+@media (max-width: 370px) {
+  .ff-body {
+    padding: 12px;
+  }
+  .ff-tabs button {
+    font-size: 12px;
+    padding: 3px;
+  }
+  .ff-footer button {
+    padding: 4px 6px;
+  }
+  .sources {
+    gap: 4px;
+  }
+  .sources button {
+    font-size: 12px;
+  }
+  #provider {
+    max-width: 82px;
+  }
+  .tools button.icon {
+    width: 29px;
+  }
+}

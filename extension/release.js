@@ -1,6 +1,7 @@
+import {routes,legacy} from './routes.js';
 import {publicKey,channel} from './release-key.js';
 export const extensionId='eafjanbmbhkipihmlkfifdaackbjbapc';
-export const endpoint='https://yezhai-chrome.vercel.app/api/updates';
+export const endpoint=legacy+'/api/updates';
 export const host='app.yezhai.updater';
 export function rank(v){
   if(typeof v!=='string'||!/^(0|[1-9]\d{0,4})(\.(0|[1-9]\d{0,4})){2}$/.test(v))return 0;
@@ -29,11 +30,14 @@ export async function releaseRequest(query='',options={}){
     options.signal?.throwIfAborted();
     const remaining=deadline-Date.now();
     if(remaining<=0)break;
-    const timer=AbortSignal.timeout(read&&!query?Math.min(8000,remaining):remaining);
+    // Publication and its readback must always use the authoritative channel.
+    const hosts=read && globalThis.chrome?.runtime?.id===extensionId?routes():[legacy];
+    const url=hosts[attempt%hosts.length]+'/api/updates';
+    const timer=AbortSignal.timeout(read?Math.min(query?8000:4500,remaining):remaining);
     const signal=options.signal?AbortSignal.any([options.signal,timer]):timer;
     let response;
     try{
-      response=await fetch(endpoint+query,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
+      response=await fetch(url+query,{cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',
         ...options,signal,headers:{'X-Yezhai-Channel':channel,...options.headers}});
       if(response.ok)return await response.json();
     }catch(e){

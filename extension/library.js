@@ -2,6 +2,7 @@ import {clipHeading,clipSize,preview,searchPattern} from './clip-text.js';
 import {isExcerpt} from './excerpt.js';
 import { $, highlight, action, element, handle, toast, warn, copy } from './ui.js';
 import { authorize, dropbox, readLegacyDropbox, DropboxError } from './dropbox.js';
+import {sessionExpired,expiredMessage} from './cloud.js';
 import {syncSelected,enabled,connection,syncStatus,clipTargets,syncAll,resetGuestDropbox} from './destinations.js';
 import {pendingClips} from './drives.js';
 
@@ -26,7 +27,7 @@ function updateState() {
   const connected = Boolean(auth);
   const busy = Boolean(linkAction);
   const connecting = linkAction === 'connect';
-  $('sync').disabled = running || busy;
+  $('sync').disabled = sessionExpired || running || busy;
   $('connect').hidden = connected && !expired;
   $('connect').disabled = busy || running;
   $('connect').textContent = connecting ? '授权中…' : expired ? '重新授权' : '授权 Dropbox';
@@ -76,9 +77,9 @@ async function refreshProgress(version){
   const hint=missing=>!labels?'仅保存在本机，未开启收藏同步':
     missing?.length?'待同步 · '+missing.join(' · '):'已同步至 '+labels;
   const total=$('sync').querySelector('.clipIndicator');
-  total.dataset.state=state(outstanding);
-  const message=failed?'暂时无法读取同步进度':hint(outstanding);
-  $('sync').title=message+(labels?'。约每 10 分钟检查一次，点击可立即同步。':'');
+  total.dataset.state=sessionExpired?'pending':state(outstanding);
+  const message=sessionExpired?expiredMessage:failed?'暂时无法读取同步进度':hint(outstanding);
+  $('sync').title=message+(labels&&!sessionExpired?'。'+($('sync').dataset.schedule||'')+'，点击可立即同步。':'');
   $('sync').setAttribute('aria-description',message);
   $('status').textContent=clips.length+' 条 · '+(labels||'仅本机')+
     (waiting.size?' · '+waiting.size+' 项待同步':'');
@@ -136,7 +137,7 @@ export async function syncDropbox() {
 
 $('sync').onclick = () => {
   if(!['cloud','baidu','dropbox'].some(p=>enabled('clip',p)||enabled('note',p)))return $('librarySettings').click();
-  syncAll();
+  if(syncAll()===false)return;
   toast('已请求同步已开启的内容');
 };
 $('dropboxTest').onclick = async () => {

@@ -1,7 +1,7 @@
 import {searchPattern,preview} from './clip-text.js';
 import {$,highlight,element,action,handle,toast} from './ui.js';
 import {openChatStore} from './chat-store.js';
-import {request} from './cloud.js';
+import {request,sessionExpired,expiredMessage} from './cloud.js';
 import {shareURL} from './source.js';
 
 export function historyReference(ref){
@@ -191,9 +191,9 @@ export async function setupHistory(owner,session,resume,reset,syncAll){
     $('syncChats').disabled=!session||mode==='off';
     $('syncChats').checked=mode==='cloud';
     $('syncChatsNow').hidden=mode!=='cloud';
-    $('syncChatsNow').disabled=syncing;
+    $('syncChatsNow').disabled=sessionExpired||syncing;
     $('chatPolicy').textContent=mode==='cloud'?'本机和页摘云（Neon）':mode==='off'?'不保存新对话':'仅保存在本机';
-    $('historyState').textContent=mode==='cloud'?(syncing?'正在同步…':failed?'同步未完成，请检查网络、账号或空间。':pending?pending+' 项待同步':last?'上次同步 · '+date(last):'等待首次同步'):
+    $('historyState').textContent=mode==='cloud'?(sessionExpired?expiredMessage:syncing?'正在同步…':failed?'同步未完成，请检查网络、账号或空间。':pending?pending+' 项待同步':last?'上次同步 · '+date(last):'等待首次同步'):
       mode==='off'?'新对话不保存，已有记录保留。':session?'新记录仅存本机，不会自动补传。':'游客记录仅保留在这台电脑。';
     if(pane.hidden)return;
     const groups=new Map();
@@ -219,6 +219,7 @@ export async function setupHistory(owner,session,resume,reset,syncAll){
     await refresh();
   }
   $('retainChats').onchange=$('syncChats').onchange=()=>set().catch(handle);
+  document.addEventListener('login-expired',()=>refresh().catch(handle));
   $('syncChatsNow').onclick=syncAll;
   await refresh();
   return {

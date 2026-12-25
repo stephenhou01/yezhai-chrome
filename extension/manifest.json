@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "页摘 · 阅读助手",
-  "version": "2.8.1",
+  "version": "2.11.1",
   "description": "划词、截图和网页提问。游客本地收藏，可选页摘云、Dropbox 和百度网盘同步。",
   "minimum_chrome_version": "116",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu9dX0zujp2cr1LiF4YGx7iIswnIoAKVIU6hydRYNUV0A2RG8FuQIO4WefZMZsM3K+1Qv2EyAhg5U6gIczPJUFZsOEb28zZgZfeFed8KAwkTnNTh1fQG67EbZRMfWH86iPgmg8OSUOi6F1FYFAwK5Z7b/TB428JAuIWcwDJGTr+fK4oEOmrwrnua2LsVJrKNADkD/YVfIAe22od1qXuKBel0MrXuqARLIV8GOwvsvTw9AIgsMI7zw9GCfhsomew1BiD8gHhO1XjIMq2FyuA+nB5aqy19/7IrVAirWz8f7xTlkpAnyIlSx5CqZVVVdML1O9wEwKyAxwaeuBeYLAXgZOwIDAQAB",
@@ -30,7 +30,9 @@
     "https://pan.baidu.com/*",
     "https://*.pcs.baidu.com/*",
     "https://*.baidupcs.com/*",
-    "https://yezhai-chrome.vercel.app/*"
+    "https://yezhai-chrome.vercel.app/*",
+    "https://47.90.248.228/*",
+    "https://dtask.com/*"
   ],
   "content_scripts": [
     {
@@ -39,7 +41,8 @@
         "https://*/*"
       ],
       "js": [
-        "selection.js"
+        "selection.js",
+        "fill-page.js"
       ],
       "run_at": "document_idle"
     }
@@ -55,6 +58,6 @@
     "default_path": "panel.html"
   },
   "content_security_policy": {
-    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; img-src 'self' data:; connect-src https://yezhai-chrome.vercel.app https://token-plan.cn-beijing.maas.aliyuncs.com https://api.openai.com https://api.dropboxapi.com https://content.dropboxapi.com https://pan.baidu.com https://*.pcs.baidu.com https://*.baidupcs.com; base-uri 'none'; frame-ancestors 'none'"
+    "extension_pages": "default-src 'self'; script-src 'self'; object-src 'none'; img-src 'self' data:; connect-src https://47.90.248.228 https://dtask.com https://yezhai-chrome.vercel.app https://token-plan.cn-beijing.maas.aliyuncs.com https://api.openai.com https://api.dropboxapi.com https://content.dropboxapi.com https://pan.baidu.com https://*.pcs.baidu.com https://*.baidupcs.com; base-uri 'none'; frame-ancestors 'none'"
   }
 }

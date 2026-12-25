@@ -1,7 +1,54 @@
 import {$,element,action,toast,handle} from './ui.js';
 import {commands,validateCommands} from './commands.js';
 
+function setupSelection(){
+  const enabled=$('selectionEnabled'),min=$('selectionMin'),words=$('selectionWords'),block=$('selectionBlock');
+  const local=chrome.storage.local;
+  let siteKey,revision=0,expiry;
+  async function refresh(){
+    const seq=++revision;
+    const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
+    const hostname=tab&&await chrome.tabs.sendMessage(tab.id,{type:'selectionHost'},{frameId:0}).catch(()=>null);
+    const key=hostname?'selectionBlock:'+hostname:null;
+    const data=await local.get(['selectionEnabled','selectionMin','selectionWords',...(key?[key]:[])]);
+    if(seq!==revision)return;
+    enabled.checked=data.selectionEnabled!==false;
+    if(document.activeElement!==min)min.value=data.selectionMin||1;
+    if(document.activeElement!==words)words.value=data.selectionWords||'';
+    siteKey=key;
+    $('selectionHost').textContent=hostname||'请打开或刷新普通网页';
+    block.disabled=!key;
+    const until=data[key];
+    clearTimeout(expiry);
+    block.value=until==='always'?'always':until>Date.now()?'pause':'allow';
+    block.options[1].textContent=block.value==='pause'?'屏蔽至 '+new Date(until).toLocaleTimeString():'屏蔽 1 小时';
+    if(block.value==='pause')expiry=setTimeout(refresh,until-Date.now()+50);
+  }
+  enabled.onchange=()=>local.set({selectionEnabled:enabled.checked}).catch(handle);
+  min.onchange=()=>{
+    min.value=Math.max(1,Math.min(16000,Math.floor(Number(min.value)||1)));
+    local.set({selectionMin:Number(min.value)}).catch(handle);
+  };
+  words.oninput=()=>local.set({selectionWords:words.value}).catch(handle);
+  block.onchange=()=>{
+    if(!siteKey)return;
+    const write=block.value==='allow'?local.remove(siteKey):
+      local.set({[siteKey]:block.value==='always'?'always':Date.now()+3600000});
+    write.catch(handle).finally(refresh);
+  };
+  $('commandsTab').addEventListener('click',refresh);
+  chrome.tabs.onActivated.addListener(refresh);
+  chrome.tabs.onUpdated.addListener((id,change,tab)=>{
+    if(tab.active&&change.status)refresh();
+  });
+  local.onChanged.addListener(changes=>{
+    if(Object.keys(changes).some(k=>k.startsWith('selection')))refresh();
+  });
+  refresh();
+}
+
 export async function setupCommands(use){
+  setupSelection();
   const container=$('commandRows');
   function add(item){
     const row=element('div',null,'commandRow'),line=element('div',null,'row');

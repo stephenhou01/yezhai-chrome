@@ -70,6 +70,12 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
     chrome.storage.session.set({['quote:'+windowId]:{type:'bookmark',id:msg.id,time:Date.now()}});
     return;
   }
+  if(msg?.type==='selectionSettings'){
+    const {windowId}=sender.tab;
+    chrome.sidePanel.open({windowId}).catch(()=>{});
+    chrome.storage.session.set({['quote:'+windowId]:{type:'selectionSettings',time:Date.now()}});
+    return;
+  }
   if(msg?.type==='actions'){
     commands().then(({items})=>reply(items.map(({id,name,key})=>({id,name,key}))));
     return true;

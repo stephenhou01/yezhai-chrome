@@ -171,6 +171,10 @@ dialog::backdrop{background:#0e2b3459;backdrop-filter:blur(3px)}
 #account .row button{flex:1}
 #account .row a{font-size:13px}
 #accountStatus,#cloudBadge{color:var(--green)}
+#loginAlert{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:none;padding:10px 14px;background:#fff2eb;border-bottom:1px solid #edc5b4;color:var(--warn)}
+#loginAlert p{color:inherit;line-height:1.45}
+#loginAgain{flex:none}
+body.loginExpired :is(#accountStatus,#cloudBadge){color:var(--warn);font-weight:600}
 @media(max-width:330px){.tabs button{font-size:12px}header{gap:2px}}
 #hostControls{margin:0;padding:0;border:0;min-width:0}
 .hostRow{display:flex;gap:6px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
@@ -272,6 +276,14 @@ nav button{white-space:nowrap}
 #syncFeedback{color:var(--warn);font-size:12px}
 #syncFeedback:not(:empty){margin-top:6px}
 #suggestions{max-height:106px;overflow:auto}
+#commands .selectionPrefs{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:0 14px;margin:0 0 18px}
+.selectionPrefs label{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 0 6px;font-size:13px}
+#selectionHost{color:var(--green);text-align:right}
+#selectionMin{width:88px;padding:5px 8px}
+#selectionEnabled{appearance:none;width:36px;height:21px;border-radius:20px;background:#819398;margin:0;cursor:pointer}
+#selectionEnabled:checked{background:var(--green)}
+#selectionEnabled:before{content:"";display:block;margin:3px;width:15px;height:15px;border-radius:50%;background:white}
+#selectionEnabled:checked:before{transform:translateX(15px)}
 .commandRow{padding:12px 0;border-bottom:1px solid var(--line)}
 .commandRow .row{margin-bottom:7px}
 .commandRow select{max-width:118px}
@@ -427,3 +439,15 @@ nav{gap:2px}
 @media(max-width:339px){header{padding-inline:4px}nav button{font-size:13px;padding-inline:4px}#chatHistory{padding-inline:12px}#chatHistory h1{font-size:19px}#syncChatsNow{padding-inline:4px}}
 @media(max-width:305px){header .brand{display:none}nav button{padding-inline:3px}#syncChatsNow svg{display:none}}
 #messages mark.historyHit{background:#ffbc51;color:#2b220e;padding:0 1px;border-radius:3px}
+
+#syncSchedule{padding:10px 12px;background:var(--bg);border:1px solid var(--line);border-radius:12px;margin:8px 0 12px}
+#syncSchedule .scheduleLine,#syncSchedule>label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#syncSchedule label{margin:0;font-size:13px;font-weight:550}
+#syncSchedule>label{margin-top:8px}
+#syncSchedule :is(select,input){flex:1 1 112px;width:auto;min-width:0;max-width:100%;padding:5px 7px;min-height:34px;margin:0;height:auto;font-size:13px}
+#syncSchedule #scheduleSave{color:white;padding:4px 10px}
+#scheduleStatus{font-size:12px;color:var(--green);margin:8px 0 3px}
+#scheduleBadge{font-size:12px;color:var(--sub)}
+
+.contactLinks a { color: inherit; text-underline-offset: 3px; }
+.contactLinks a:hover { color: var(--accent, currentColor); }

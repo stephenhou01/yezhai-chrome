@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="panel.css">
   <script src="upgrade-ui.js" type="module"></script>
   <script src="panel.js" type="module"></script>
+  <link rel="stylesheet" href="fill.css">
 </head>
 <body>
 <header aria-busy="true">
@@ -16,6 +17,10 @@
   <button disabled id="accountButton" title="账号与同步" aria-label="账号与同步" class="icon portrait"></button>
   <button disabled data-view="settings" class="icon" data-icon="settings" title="设置" aria-label="设置"></button>
 </header>
+<section id="loginAlert" hidden role="alert">
+  <div><strong>页摘登录已失效</strong><p>云同步已暂停，请重新登录。</p></div>
+  <button id="loginAgain" class="primary">重新登录</button>
+</section>
 <section id="upgradeBanner" hidden aria-live="polite">
   <div class="row"><strong id="upgradeTitle"></strong><button id="upgradeNow" class="primary">立即升级</button></div>
   <p id="upgradeNotes"></p>
@@ -43,6 +48,7 @@
         <button data-source="quote" data-icon="quote">划词</button>
         <button data-source="shot" data-icon="shot" title="单击网页元素或拖动框选">截图</button>
         <button data-source="page" data-icon="page">网址</button>
+        <button data-fill data-icon="write">智能填表</button>
       </div>
       <button id="setup" class="link" data-view="settings">配置模型与收藏库</button>
     </section>
@@ -65,6 +71,7 @@
         <button class="icon" data-source="quote" data-icon="quote" title="引用选中文字" aria-label="引用选中文字"></button>
         <button class="icon" data-source="shot" data-icon="shot" title="截图 · 单击网页元素或拖动框选" aria-label="截图，单击网页元素或拖动框选"></button>
         <button class="icon" data-source="page" data-icon="page" title="添加当前网址" aria-label="添加当前网址"></button>
+        <button class="icon" data-fill data-icon="write" title="智能填表" aria-label="智能填表"></button>
         <select id="provider" aria-label="本次提问服务"><option value="bailian">百炼</option><option value="openai">OpenAI · 付费</option></select>
         <button class="primary icon" id="send" data-icon="send" title="发送" aria-label="发送"></button>
       </div>
@@ -72,6 +79,7 @@
     <div class="bar" id="below"><span id="modelHint"></span><button id="handoff">手动问答</button></div>
   </footer>
 </main>
+<main id="fill" hidden><div class="ff-body"></div><div class="ff-footer"></div><dialog></dialog></main>
 <main id="chatHistory" class="pane" hidden aria-labelledby="historyHeading">
   <div class="row">
     <h1 id="historyHeading">历史对话</h1>
@@ -103,7 +111,7 @@
 </main>
 <main id="library" class="pane" hidden>
   <div class="row"><h1>我的收藏</h1><button id="librarySettings">同步设置</button><button id="sync"><span class="clipIndicator" aria-hidden="true"></span>一键同步</button></div>
-  <p id="cloudBadge" hidden></p><p id="status" role="status"></p>
+  <p id="cloudBadge" hidden></p><small id="scheduleBadge"></small><p id="status" role="status"></p>
   <input type="search" id="search" maxlength="512" aria-label="搜索收藏" placeholder="搜索标题、选文、问答或网址…">
   <p id="searchCount" role="status" hidden></p>
   <div id="results"></div>
@@ -198,8 +206,25 @@
   <div class="row"><h1>设置</h1><div class="version"><span id="currentVersion"></span><button id="checkVersion">检查更新</button></div></div>
   <p role="status" id="versionResult"></p>
   <p class="caption" id="updateSchedule">每天自动检查更新 · 点击升级后自动安装并重新加载</p>
+  <div class="caption contactLinks">
+    <a href="mailto:support@dtask.com" title="support@dtask.com">客服与反馈</a>
+    <span aria-hidden="true"> · </span>
+    <a href="mailto:billing@dtask.com" title="billing@dtask.com">会员、支付与退款</a>
+  </div>
   <div class="tabs"><button id="accountTab" aria-controls="account" aria-pressed="false">账号</button><button id="aiTab" aria-controls="configure" aria-pressed="true">模型配置</button><button id="commandsTab" aria-controls="commands" aria-pressed="false">划词指令</button><button id="cloudTab" aria-controls="cloud" aria-pressed="false">Dropbox</button><button id="baiduTab" aria-controls="baidu" aria-pressed="false">百度网盘</button></div>
   <section id="commands" hidden>
+    <div class="selectionPrefs">
+      <label><strong>启用划词和快捷键</strong><input id="selectionEnabled" type="checkbox" role="switch"></label>
+      <p class="caption">关闭或屏蔽后，不弹出工具条，也不响应划词快捷键。仍可使用右键菜单。</p>
+      <label>当前站点 <strong id="selectionHost"></strong></label>
+      <select id="selectionBlock" aria-label="当前站点划词设置" disabled>
+        <option value="allow">允许划词</option><option value="pause">屏蔽 1 小时</option><option value="always">一直屏蔽</option>
+      </select>
+      <label>最少选中多少字<input id="selectionMin" type="number" min="1" max="16000" value="1"></label>
+      <label for="selectionWords">触发关键词（可选）</label>
+      <textarea id="selectionWords" rows="2" maxlength="1000" placeholder="例如：翻译，合同，AI"></textarea>
+      <p class="caption">用逗号或换行分隔。选文包含任一关键词即可，忽略大小写。留空不限。以上设置自动保存。</p>
+    </div>
     <h2>划词快捷指令</h2>
     <p>在普通网页选中文字，自动显示前三条指令和「收藏」。其他指令可通过右键、快捷键或侧栏使用。</p>
     <div id="commandRows"></div>
@@ -240,12 +265,29 @@
     <a id="manageTeam" target="_blank" rel="noopener noreferrer" hidden>管理邀请、子账号与额度 ↗</a>
     <section id="destinations">
       <div class="row"><h2>默认同步位置</h2><button id="syncAll" class="secondary" data-icon="sync">一键同步</button></div>
-      <p class="caption">收藏和记事本先存本机。勾选网盘后，侧栏打开时约每 10 分钟双向同步变更。</p>
+      <p class="caption">收藏和记事本先存本机。勾选网盘后可双向同步变更。</p>
+      <form id="syncSchedule">
+        <div class="scheduleLine">
+          <label for="syncFrequency">定时同步</label>
+          <select id="syncFrequency">
+            <option value="off">关闭</option>
+            <option value="1">每 1 小时</option><option value="2">每 2 小时</option>
+            <option value="4">每 4 小时</option><option value="6">每 6 小时</option>
+            <option value="12">每 12 小时</option><option value="24">每 24 小时</option>
+            <option value="custom">自定义间隔</option><option value="daily">每天定时</option>
+          </select>
+          <button id="scheduleSave" class="primary" disabled>保存</button>
+        </div>
+        <label hidden>每隔（小时）<input id="syncHours" type="number" min="1" max="8760" step="1" value="2" required disabled></label>
+        <label hidden>每天（本地时间）<input id="syncTime" type="time" value="09:00" required disabled></label>
+        <div id="scheduleStatus" role="status"></div>
+        <small>仅在侧栏打开时运行。错过时会在下次打开或联网后补同步一次。</small>
+      </form>
       <table>
         <thead><tr><th>位置</th><th>同步</th><th>连接</th></tr></thead>
         <tbody id="syncGrid"></tbody>
       </table>
-      <p class="caption">网盘文件为明文。设置按当前设备和账号保存，关闭不会删除远端副本。</p>
+      <div id="drivePass"><b>个人网盘备份</b> <span role="status"></span> <button type="button" id="buyPass" hidden>开通</button> <button type="button" id="checkPass">刷新权益</button></div><p class="caption">网盘文件为明文。设置按当前设备和账号保存，关闭不会删除远端副本。</p>
     </section>
     <div class="row"><button id="chatSettings" class="secondary">对话保存设置</button><small id="chatPolicy"></small></div>
     <button id="migrate" class="full" hidden>导入旧版加密收藏</button>

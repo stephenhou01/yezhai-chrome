@@ -115,6 +115,7 @@ test('Chrome login checks redirect/state and exchanges a PKCE-bound code',async 
   t.after(()=>delete globalThis.chrome);
   let calls=0;
   t.mock.method(globalThis,'fetch',async(url,init)=>{
+    if(url.endsWith('/api/auth/get-session'))return Response.json(null);
     calls++;
     const {verifier}=JSON.parse(init.body);
     assert.equal(Buffer.from(await crypto.subtle.digest('SHA-256',Buffer.from(verifier))).toString('base64url'),challenge);

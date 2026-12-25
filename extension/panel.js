@@ -1,3 +1,4 @@
+import {setupFill} from './fill.js';
 import { $, all, handle, toast, warn } from './ui.js';
 import {setupHosted} from './hosted.js';
 import { store as vault, guest, session, setupAccount } from './account.js';
@@ -237,6 +238,7 @@ $('configure').onsubmit = async event => {
 };
 
 const openPreferences=()=>{show('settings');$('aiTab').click()};
+setupFill({store:vault,config:active,show});
 const chatHistory=await setupChat({config:active,access,openSettings:openPreferences},vault.owner,session,syncAll);
 $('chatSettings').onclick=()=>show('chatHistory','settings');
 $('setup').hidden=configured();
@@ -283,6 +285,10 @@ function takeQuote(value) {
   lastQuote = value.time;
   chrome.storage.session.remove(key);
   if (Date.now() - value.time > 30000) return;
+  if(value.type==='selectionSettings'){
+    show('settings');$('commandsTab').click();$('settings').scrollTop=0;
+    return;
+  }
   if(value.type==='bookmark')return show('library',value.id);
   show('chat');
   attachQuote(value);

@@ -1,25 +1,54 @@
+import {cloudRoute,forgetRoute,site,routes} from './routes.js';
 import {base64} from './vault.js';
 import {pending,record} from './store.js';
 
-export const origin='https://yezhai-chrome.vercel.app';
+export const origin=site;
+export let sessionExpired=false;
+export const expiredMessage='登录已失效，云同步已暂停。请重新登录。';
+let panelToken;
+export function watchLogin(token){panelToken=token}
 const encode=b=>base64(b).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
 
-export async function request(token,action,input={},{timeout=30000,signal,stream=false}={}) {
+export async function request(token,action,input={},{timeout=30000,signal,stream=false,loginRoute}={}) {
+  if(sessionExpired && token===panelToken && action!=='logout')
+    throw new DOMException(expiredMessage,'AuthorizationError');
   const headers={'Content-Type':'application/json'};
   if(token) headers.Authorization='Bearer '+token;
   const body=JSON.stringify(input);
   if(new Blob([body]).size>4150000)throw Error('内容过大，请缩小截图或减少上下文。');
+  signal?.throwIfAborted();
+  const target=loginRoute || await cloudRoute();
+  signal?.throwIfAborted();
+  if(!routes().includes(target))throw Error('线路已切换，请重新登录。');
   const abort=new AbortController();
   const timer=AbortSignal.timeout(timeout);
   const cancel=()=>abort.abort();
   if(signal?.aborted)cancel();
   signal?.addEventListener('abort',cancel,{once:true});
   timer.addEventListener('abort',cancel,{once:true});
-  const res=await fetch(origin+'/api/cloud/'+action,{
+  let res;
+  try{res=await fetch(target+'/api/cloud/'+action,{
     headers,method:'POST',body,cache:'no-store',redirect:'error',
     credentials:'omit',referrerPolicy:'no-referrer',signal:abort.signal
-  });
-  if(res.status===401)throw new DOMException('登录已失效，请重新登录。','AuthorizationError');
+  })}catch(e){
+    if(!signal?.aborted)forgetRoute();
+    throw e;
+  }
+  if(res.status>=500)forgetRoute();
+  if(action==='exchange'&&!res.ok){
+    if([408,504].includes(res.status))throw Error('登录超时，请检查网络后重新登录。');
+    if(res.status===401)throw Error('本次登录授权已过期或无效，请重新登录。');
+    if(res.status===429)throw Error('登录过于频繁，请稍后重试。');
+    throw Error('登录服务暂时不可用，请稍后重试。');
+  }
+  if(res.status===401){
+    // Only a rejected device session invalidates this panel. A drive 424 is independent.
+    if(token && token===panelToken && !sessionExpired && action!=='logout'){
+      sessionExpired=true;
+      document.dispatchEvent(new Event('login-expired'));
+    }
+    throw new DOMException('登录已失效，请重新登录。','AuthorizationError');
+  }
   if(res.ok && stream)return res;
   const data=await res.json();
   if(res.status===424)throw new DOMException(data.error,'AuthorizationError');
@@ -30,12 +59,27 @@ export async function login() {
   const verifier=encode(crypto.getRandomValues(new Uint8Array(32)));
   const challenge=encode(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))));
   const state=crypto.randomUUID(), redirect=chrome.identity.getRedirectURL('yezhai');
-  const result=new URL(await chrome.identity.launchWebAuthFlow({
-    url:origin+'/?'+new URLSearchParams({state,challenge}),interactive:true
-  }));
+  const loginRoute=await cloudRoute(true);
+  let result;
+  try{
+    result=new URL(await chrome.identity.launchWebAuthFlow({
+      url:loginRoute+'/?'+new URLSearchParams({state,challenge}),interactive:true
+    }));
+  }catch(e){
+    if(/timed? ?out|超时/i.test(e.message))throw Error('登录超时，请重新登录。');
+    if(/closed|cancel|did not approve|关闭|取消/i.test(e.message))throw Error('已取消登录。');
+    throw Error('无法打开登录页，请检查网络后重试。');
+  }
   if(result.origin+result.pathname!==redirect || result.searchParams.get('state')!==state ||
     !result.searchParams.get('code'))throw Error('登录校验失败，请重新尝试。');
-  return request(null,'exchange',{verifier,code:result.searchParams.get('code')});
+  try{
+    return await request(null,'exchange',{verifier,code:result.searchParams.get('code')},{timeout:20000,loginRoute});
+  }catch(e){
+    if(['TimeoutError','AbortError'].includes(e.name))throw Error('登录超时，请检查网络后重新登录。');
+    if(e instanceof TypeError)throw Error('无法连接登录服务，请检查网络后重试。');
+    if(e instanceof SyntaxError)throw Error('登录服务返回异常，请稍后重试。');
+    throw e;
+  }
 }
 export async function syncCloud(store,api,push) {
   const state=await store.get('cloudProgress')||{after:0,marks:{}};

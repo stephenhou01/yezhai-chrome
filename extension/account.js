@@ -1,6 +1,6 @@
 import {setupNeonBackup} from './neon-backup.js';
 import {$,toast,handle,copy} from './ui.js';
-import {login,request,origin,syncCloud} from './cloud.js';
+import {login,request,origin,syncCloud,watchLogin,sessionExpired,expiredMessage} from './cloud.js';
 import {openStore,pending} from './store.js';
 import {unlock,getHeader} from './vault.js';
 import {reloadClips} from './library.js';
@@ -11,11 +11,13 @@ const channel=new BroadcastChannel('yezhai-session');
 channel.onmessage=()=>location.reload();
 export const guest=await openStore();
 export const session=await guest.read('session');
+if(session)watchLogin(session.token);
 export const store=session?await openStore(session.id):guest;
 const api=(action,data)=>request(session.token,action,data);
 const describe=error=>error instanceof TypeError?'网络连接失败，数据已保留在本机。':error.message;
 async function change(value) {
   await guest.write('session',value);
+  if(value)sessionStorage.setItem('syncAfterLogin',value.id);
   channel.postMessage('reload');
   location.reload();
 }
@@ -48,11 +50,12 @@ export async function setupAccount() {
     } catch(e){$('gateError').textContent=e.message}
     finally{$('unlockButton').disabled=false}
   };
-  $('signIn').onclick=async()=>{
-    $('signIn').disabled=true;
+  const loginButtons=[$('signIn'),$('reauth'),$('loginAgain')];
+  $('loginAgain').onclick=$('signIn').onclick=async()=>{
+    for(const button of loginButtons)button.disabled=true;
     try {await change(await login())}
     catch(e){handle(e)}
-    finally{$('signIn').disabled=false}
+    finally{for(const button of loginButtons)button.disabled=false}
   };
   if(!session)return;
   $('manageTeam').href=origin+'/#team';
@@ -85,7 +88,8 @@ export async function setupAccount() {
     await reloadClips();
     if(stats){stats.local=(await store.clips()).length;render()}
   }});
-  let enabled=!!await store.get('cloudEnabled'),stats,busy=false;
+  const enabled=!!await store.get('cloudEnabled');
+  let stats,busy=false;
   const status=$('accountStatus');
   document.addEventListener('prefs-saved',e=>{
     if(stats){stats.config={version:e.detail};render()}
@@ -96,7 +100,7 @@ export async function setupAccount() {
     $('fetchCloud').hidden=enabled;
     $('getPrefs').disabled=!stats?.config;
     $('accountCount').textContent=stats?`云端 ${stats.count} 条 · 本机 ${stats.local} 条 · 游客 ${stats.guest} 条`:'';
-    $('cloudBadge').textContent=enabled?'页摘云同步已开启':'页摘云同步已关闭';
+    $('cloudBadge').textContent=sessionExpired?'云同步已暂停，请重新登录':enabled?'已连接页摘云':'页摘云同步已关闭';
     $('cloudBadge').hidden=false;
   }
   async function refresh(){
@@ -111,20 +115,15 @@ export async function setupAccount() {
     if(busy)return;
     busy=true;
     $('syncControls').disabled=true;
-    status.textContent='正在连接页摘云…';
+    if(!sessionExpired)status.textContent='正在连接页摘云…';
     try {
       const message=await fn();
       if(refreshStats||!stats)await refresh();
-      status.textContent=message;
+      if(!sessionExpired)status.textContent=message;
       return true;
     } catch(e) {
-      status.textContent=describe(e);
-      if(e.name==='AuthorizationError'){
-        enabled=false;
-        if((await guest.read('session'))?.token===session.token)await store.put('cloudEnabled',false);
-        $('reauth').hidden=false;
-        render();
-      }
+      if(!sessionExpired)status.textContent=describe(e);
+      else if(e.name!=='AuthorizationError')handle(e);
     } finally {
       busy=false;
       $('syncControls').disabled=false;
@@ -145,7 +144,7 @@ export async function setupAccount() {
     return (push?'已同步':'已取回')+' · '+new Date().toLocaleTimeString('zh-CN');
   }
   function syncAccount(){
-    if(!enabled||busy)return false;
+    if(sessionExpired||!enabled||busy)return false;
     return run(async()=>{
       reportCloud('clip','busy');
       try{
@@ -212,6 +211,20 @@ export async function setupAccount() {
     status.textContent=message;
     $('cloudReport').textContent=message;
   }
+  function showExpired(){
+    document.body.classList.add('loginExpired');
+    $('loginAlert').hidden=$('reauth').hidden=false;
+    status.textContent=expiredMessage;
+    for(const id of ['sync','syncAll','noteSync','syncChatsNow','fetchCloud','baiduRun']){
+      $(id).disabled=true;
+      $(id).title=expiredMessage;
+    }
+    render();
+    reportCloud('clip','failed');
+    document.dispatchEvent(new Event('clip-progress'));
+  }
+  document.addEventListener('login-expired',showExpired);
+  if(sessionExpired)showExpired();
   function refreshAccount(){
     const previous=status.textContent;
     return run(async()=>previous);

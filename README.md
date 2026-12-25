@@ -2,7 +2,15 @@
 
 在网页选中文字，直接保存原文和出处，或用模型翻译、解释和总结。用记事本跟进待办，设置到期提醒。收藏和记事本先存本机，可选页摘云、百度网盘和 Dropbox。
 
-**[下载页摘 2.8.1（Chrome ZIP）](https://github.com/stephenhou01/yezhai-chrome/releases/download/v2.8.1/Yezhai-Chrome-2.8.1.zip)** · [版本记录](https://github.com/stephenhou01/yezhai-chrome/releases) · [账号中心](https://yezhai-chrome.vercel.app/) · [百度网盘 API 申请与配置](docs/baidu-netdisk.md)
+**[下载页摘 2.11.1（Chrome ZIP）](https://github.com/stephenhou01/yezhai-chrome/releases/download/v2.11.1/Yezhai-Chrome-2.11.1.zip)** · [版本记录](https://github.com/stephenhou01/yezhai-chrome/releases) · [账号中心](https://www.dtask.com/account/) · [百度网盘 API 申请与配置](docs/baidu-netdisk.md)
+
+[DTask 官网](https://www.dtask.com/zh/) · [安装与升级](https://www.dtask.com/zh/#install) · [使用手册](docs/usage.md) · [更新记录](docs/releases.md)
+
+## 2.11.1 有什么新变化
+
+在设置里点「客服与反馈」联系 [support@dtask.com](mailto:support@dtask.com)。查询订单或申请退款，请选「会员、支付与退款」联系 [billing@dtask.com](mailto:billing@dtask.com)。附上插件版本和问题出现的步骤即可，请勿提供密码、验证码或密钥。
+
+个人网盘备份需要登录。收费上线前注册的账号继续免费使用，新账号一次支付 **US$2.99** 可开通百度网盘和 Dropbox 备份。请先确认自己具备相应网盘的应用权限。价格不含网盘空间或 AI 服务费。[查看权益与价格](https://www.dtask.com/zh/pricing/)
 
 ## 第一次使用
 
@@ -32,7 +40,7 @@
 | 取回完整备份 | 在「页摘云（Neon）」行点「立刻备份」，再点「一键下载」。点名称旁的箭头可查看历史版本并恢复 |
 | 记录待办 | 在「记事本」新建笔记，设置提醒。到期后头像会出现感叹号 |
 
-侧栏打开期间约每 10 分钟检查一次，只上传新增、修改和删除记录。多窗口共用计时，侧栏关闭时暂停。点击「一键同步」可立即检查。游客模式下，已开启同步的网盘与本机双向合并。
+定时同步默认关闭。可在「账号与同步」按小时或每天指定时间同步。运行时需要打开侧栏，错过的任务会在下次打开时补一次。换电脑前可点「一键同步」。
 
 ## 个人如何申请百度网盘 API
 
@@ -48,4 +56,4 @@
 - 收藏、记事本及网盘 JSON 备份为明文。共享网盘的持有人可以读取备份。关闭同步后，历史文件仍会保留。
 - API Key 和网盘授权默认保存在本机。可按服务单独开启加密托管。使用托管服务时，请求经过页摘后端。请不要把密钥、登录令牌、私人备份或授权结果网址发到 GitHub。
 - [详细使用手册](docs/usage.md)涵盖截图提问、记事本、模型设置、邀请子账号、凭证托管、备份恢复和开发部署。
-- 扩展源码位于 `extension/`，账号服务位于 `web/`，Mac 更新助手位于 `updater/`。修改自己的副本时请配置独立的服务地址、扩展身份和发布签名。
+- 扩展源码位于 `extension/`，账号服务参考实现位于 `web/`（不含正式站的支付和邮件服务），Mac 更新助手位于 `updater/`。修改自己的副本时请配置独立的服务地址、扩展身份和发布签名。

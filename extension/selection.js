@@ -10,6 +10,28 @@
   shadow.append(bar);
   let items,loading,timer,revision=0,anchor;
   const hide=()=>{revision++;clearTimeout(timer);host.remove()};
+  const siteKey='selectionBlock:'+location.hostname;
+  const keys=['selectionEnabled','selectionMin','selectionWords',siteKey];
+  let prefs,words=[];
+  function configure(data){
+    prefs=data;
+    words=(data.selectionWords||'').toLowerCase().split(/[,，\n]/).map(s=>s.trim()).filter(Boolean);
+  }
+  chrome.storage.local.get(keys).then(data=>{if(!prefs)configure(data)});
+  chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
+    if(msg?.type==='selectionHost'&&sender.id===chrome.runtime.id)reply(location.hostname);
+  });
+  function allowed(){
+    return prefs&&prefs.selectionEnabled!==false&&prefs[siteKey]!=='always'&&!(prefs[siteKey]>Date.now());
+  }
+  function matches(s){
+    const text=s?.toString().trim();
+    if(!text)return false;
+    if(prefs.selectionMin>1&&Array.from(text.slice(0,prefs.selectionMin*2)).length<prefs.selectionMin)return false;
+    if(!words.length)return true;
+    const lower=text.toLowerCase();
+    return words.some(word=>lower.includes(word));
+  }
   const editable=node=>{
     const el=node?.nodeType===1?node:node?.parentElement;
     return el?.isContentEditable||el?.closest('input,textarea,select,[role="textbox"]');
@@ -30,9 +52,16 @@
     }).catch(()=>{loading=null});
   }
   chrome.storage.onChanged.addListener((changes,area)=>{
+    if(area==='local'&&keys.some(k=>changes[k])){
+      hide();
+      if(prefs){
+        for(const k of keys)if(changes[k])prefs[k]=changes[k].newValue;
+        configure(prefs);
+      }else chrome.storage.local.get(keys).then(configure);
+    }
     if(area==='local'&&changes.quickCommands){
       hide();items=loading=null;
-      if(selected())actions();
+      if(allowed()&&matches(selected()))actions();
     }
   });
   function invoke(commandId){
@@ -75,12 +104,15 @@
   }
   function draw(list){
     bar.replaceChildren();
-    for(const item of [...list.slice(0,3),{name:'收藏',bookmark:true}]){
+    for(const item of [...list.slice(0,3),{name:'收藏',bookmark:true},{name:'设置',settings:true}]){
       const b=document.createElement('button');
       b.type='button';
       b.textContent=item.name;
       b.style.cssText='all:initial;cursor:pointer;border-radius:7px;font:500 13px/30px system-ui,sans-serif;padding:0 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;box-sizing:border-box;user-select:none;color:#11685f;background:#e5f3ef';
-      if(item.bookmark){
+      if(item.settings){
+        b.title='划词设置与站点屏蔽';
+        b.style.background='#f2f5f5';
+      }else if(item.bookmark){
         b.style.background='#11685f';
         b.style.color='white';
         b.title='收藏选中文字和网页地址';
@@ -99,15 +131,22 @@
       b.onmouseenter=()=>b.style.filter='brightness(.94)';
       b.onmouseleave=()=>b.style.filter='';
       b.onpointerdown=b.onmousedown=e=>e.preventDefault();
-      b.onclick=e=>{if(e.isTrusted)item.bookmark?bookmark(b):invoke(item.id)};
+      b.onclick=e=>{
+        if(!e.isTrusted)return;
+        if(item.settings){
+          hide();
+          chrome.runtime.sendMessage({type:'selectionSettings'}).catch(()=>{});
+        }else if(item.bookmark)bookmark(b);
+        else invoke(item.id);
+      };
       bar.append(b);
     }
   }
   async function show(e){
-    if(!e.isTrusted||e.target===host||editable(e.target))return;
+    if(!allowed()||!e.isTrusted||e.target===host||editable(e.target))return;
     hide();
     const seq=revision,s=selected();
-    if(!s||!s.toString().trim())return;
+    if(!matches(s))return;
     const range=s.getRangeAt(0),rects=Array.from(range.getClientRects()).filter(r=>r.bottom>=0&&r.top<=innerHeight&&r.width>0);
     const rect=rects[s.focusNode===range.startContainer&&s.focusOffset===range.startOffset?0:rects.length-1];
     if(!rect)return;
@@ -125,8 +164,8 @@
   },true);
   document.addEventListener('keydown',e=>{
     if(e.key==='Escape')hide();
-    if(!e.isTrusted||e.repeat||e.isComposing||!e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||
-      editable(e.target)||!selected())return;
+    if(!allowed()||!e.isTrusted||e.repeat||e.isComposing||!e.altKey||e.metaKey||e.ctrlKey||e.shiftKey||
+      editable(e.target)||!matches(selected()))return;
     if(!/^Digit[1-9]$/.test(e.code))return;
     const key=e.code.slice(-1);
     if(!items){
