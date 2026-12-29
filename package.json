@@ -4,6 +4,9 @@
   "type":"module",
   "scripts":{
     "build:mac":"mkdir -p .build && swiftc -O updater/ReleaseKey.swift updater/main.swift -o .build/yezhai-update",
+    "build:windows":"node scripts/build-windows.mjs",
+    "install:windows":"node scripts/install-windows.mjs",
+    "test:updates":"node --test test/update-*.test.mjs",
     "pack:local":"node scripts/publish.mjs --pack",
     "test":"node --test test/*.test.mjs",
     "release":"node scripts/publish.mjs",

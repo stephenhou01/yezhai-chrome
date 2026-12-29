@@ -5,6 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {sign,createHash} from 'node:crypto';
 import {rank,extensionId,releaseRequest,verifyHeader,fetchPart} from '../extension/release.js';
+import {requireUpdateCompatibility} from './check-update-compat.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const source=path.join(root,'extension');
@@ -34,6 +35,8 @@ async function publishPacked(){
   if(meta.version!==version || digest(files)!==meta.digest || digest(Buffer.from(zip,'base64'))!==meta.zipDigest ||
      JSON.parse(Buffer.from(JSON.parse(files)['manifest.json'],'base64')).version!==version)
     throw Error('签名包版本或内容不一致，已停止发布。');
+  if(meta.windowsUpdater!==1)throw Error('签名包未声明 Windows 更新兼容性。');
+  requireUpdateCompatibility(files);
   const latest=await releaseRequest();
   const current=latest.empty?null:(await verifyHeader(latest)).version;
   if(current && rank(current)>rank(version))throw Error('线上版本更新，不能降级。');
@@ -94,7 +97,8 @@ try {
   const bytes=fs.readFileSync(zipPath);
   const body=JSON.stringify(files);
   if(body.length>1700000 || bytes.length>1100000)throw Error('安装包超过更新协议大小上限');
-  const header=JSON.stringify({protocol:1,id,version,notes,digest:digest(body),zipDigest:digest(bytes)});
+  requireUpdateCompatibility(body);
+  const header=JSON.stringify({protocol:1,windowsUpdater:1,id,version,notes,digest:digest(body),zipDigest:digest(bytes)});
   const signature=sign('sha256',Buffer.from(header),{key:fs.readFileSync(keyFile),dsaEncoding:'ieee-p1363'}).toString('base64');
   const release={header,signature,files:body,zip:bytes.toString('base64')};
   await verifyHeader(release);

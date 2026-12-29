@@ -2,6 +2,12 @@
 
 [下载 2.11.1](https://www.dtask.com/Yezhai-Chrome-2.11.1.zip) · [安装指南](https://www.dtask.com/zh/#install) · [使用手册](usage.md)
 
+## 未发布 · Windows 更新兼容性
+
+- Windows 版 Chrome 首次[绑定本机助手](windows-updates.md)后，可点「立即升级」。助手验证正式签名、备份旧程序、在原目录安装，随后插件请求重新加载。扩展 ID 和浏览器用户资料保持不变。
+- 缺少绑定、助手不可达、文件不匹配和待重新加载分别显示处理方式。未绑定时仍可下载经过校验的 ZIP。原有的 3.1.3 包只对 Mac 启用助手，需要等首个包含这项改动的正式签名包才能绑定 Windows。
+- [基础需求](requirements.md)覆盖连续两次升级、失败恢复和 Mac 兼容。发布流程检查实际打包的模块和签名中的 Windows 兼容标记，避免下一版丢失更新能力。
+
 ## 2.11.1
 
 设置中新增「客服与反馈」和「会员、支付与退款」。分别联系 [support@dtask.com](mailto:support@dtask.com) 和 [billing@dtask.com](mailto:billing@dtask.com)。

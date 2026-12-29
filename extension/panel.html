@@ -22,10 +22,18 @@
   <button id="loginAgain" class="primary">重新登录</button>
 </section>
 <section id="upgradeBanner" hidden aria-live="polite">
-  <div class="row"><strong id="upgradeTitle"></strong><button id="upgradeNow" class="primary">立即升级</button></div>
+  <div class="row"><strong id="upgradeTitle"></strong><button id="upgradeNow" class="primary" hidden>下载新版 ZIP</button></div>
   <p id="upgradeNotes"></p>
   <div class="row"><small id="upgradeHelp"></small><button id="upgradeLater">稍后</button></div>
-  <button id="manualZip" class="link" hidden>手动下载 ZIP</button>
+  <button id="probeAgain" class="link" hidden>重新检测助手</button>
+  <details id="upgradeSteps" hidden><summary>手动升级步骤</summary>
+    <p id="reloadHelp" hidden>先保存当前内容，打开 chrome://extensions，找到页摘并点击重新加载。核对版本号后再检查更新。如果已经是最新版，无需重复安装。</p>
+    <ol><li>先同步并备份收藏、笔记等资料，保存未发送的内容。请勿卸载旧版。</li>
+    <li>将 ZIP 解压到临时目录，找到包含 manifest.json 的文件夹。</li>
+    <li>关闭 Chrome。备份原插件文件夹，再把新版文件复制到原目录并替换同名文件，保留 install-id.json（如有）。</li>
+    <li>重开 Chrome，在 chrome://extensions 开启开发者模式，找到页摘，点击重新加载并核对版本号。</li></ol>
+    <a href="https://www.dtask.com/zh/#install" target="_blank" rel="noopener noreferrer">官网安装与升级说明 ↗</a>
+  </details>
 </section>
 <main id="chat">
   <div id="session" class="bar"><small id="historyBadge"></small><span id="sessionTitle">新问题</span><button id="reset" data-icon="plus">新对话</button></div>
@@ -205,7 +213,8 @@
 <main id="settings" class="pane" hidden>
   <div class="row"><h1>设置</h1><div class="version"><span id="currentVersion"></span><button id="checkVersion">检查更新</button></div></div>
   <p role="status" id="versionResult"></p>
-  <p class="caption" id="updateSchedule">每天自动检查更新 · 点击升级后自动安装并重新加载</p>
+  <p class="caption" id="updateSchedule">每天自动检查更新 · 正在确认安装方式…</p>
+  <a id="windowsHelp" hidden href="https://github.com/stephenhou01/yezhai-chrome/blob/main/docs/windows-updates.md" target="_blank" rel="noopener noreferrer">Windows 更新助手安装与恢复说明</a>
   <div class="caption contactLinks">
     <a href="mailto:support@dtask.com" title="support@dtask.com">客服与反馈</a>
     <span aria-hidden="true"> · </span>
