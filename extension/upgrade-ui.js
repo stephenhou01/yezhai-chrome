@@ -1,89 +1,113 @@
 import {releaseRequest,fetchPart,verifyHeader,rank} from './release.js';
+import {instructions,publicStatus} from './installer.js';
 
 const $=id=>document.getElementById(id);
 const version=chrome.runtime.getManifest().version;
 const send=(action,expected)=>chrome.runtime.sendMessage({type:'update',action,version:expected});
-let current;
+let current,busy=false,generation=0,dismissed;
 $('currentVersion').textContent='当前版本 '+version;
-function render(info){
-  current=info && rank(info.version)>rank(version)?info:null;
-  $('upgradeBanner').hidden=!current;
+
+function render(result){
+  const info=result.info;
+  const mode=publicStatus(result,info);
+  current=info&&rank(info.version)>rank(version)?{...info,...mode}:null;
+  $('updateSchedule').textContent='每天自动检查更新 · '+instructions(mode);
+  $('windowsHelp').hidden=mode.os!=='win'||mode.ready;
+  $('upgradeBanner').hidden=!current||current.version===dismissed;
   if(!current)return;
-  $('upgradeTitle').textContent='页摘 '+info.version+' 可用';
-  $('upgradeNotes').textContent=info.notes;
-  $('upgradeNow').textContent=info.ready?'立即升级':'重新检测助手';
-  $('manualZip').hidden=info.ready;
-  $('upgradeHelp').textContent=info.ready?'点击后自动备份、安装并重新加载。请先保存当前对话。':'未连接本机助手。请先修复绑定，再重新检测。';
+  $('upgradeTitle').textContent='页摘 '+current.version+' 可用';
+  $('upgradeNotes').textContent='当前版本 '+version+' · '+current.notes;
+  $('upgradeHelp').textContent=instructions(mode)+(mode.ready?'':' 请先备份，勿卸载旧版。');
+  $('upgradeNow').hidden=false;
+  $('upgradeNow').textContent=mode.ready?'立即升级':mode.status==='version_mismatch'?'查看操作步骤':'下载新版 ZIP';
+  $('probeAgain').hidden=!['host_unreachable','receipt_unavailable','receipt_invalid','probe_rejected','apply_failed'].includes(mode.status);
+  $('upgradeSteps').hidden=mode.ready;
+  $('reloadHelp').hidden=mode.status!=='version_mismatch';
+  $('upgradeSteps').querySelector('ol').hidden=mode.status==='version_mismatch';
+  $('upgradeSteps').querySelector('summary').textContent=mode.status==='version_mismatch'?'重新加载步骤':'手动升级步骤';
   $('upgradeLater').hidden=false;
 }
-function showStatus(ready){
-  $('updateSchedule').textContent='每天自动检查更新 · '+(ready?'更新助手已连接，点击升级后自动安装':'未连接更新助手，暂时无法自动安装');
+function lock(value){
+  busy=value;
+  for(const id of ['upgradeNow','checkVersion','probeAgain','upgradeLater'])$(id).disabled=value;
+}
+async function refresh(){
+  if(busy)return;
+  const seq=++generation;
+  const result=await send('state').catch(()=>null);
+  if(seq===generation)render(result&&!result.error?result:{status:'unknown',info:current});
 }
 for(const button of document.querySelectorAll('[data-view="settings"],#accountButton')){
-  button.addEventListener('click',()=>send('helper').then(({ready})=>{
-    showStatus(ready);
-    if(current&&!$('upgradeNow').disabled)render({...current,ready});
-  }).catch(()=>showStatus(false)));
+  button.addEventListener('click',refresh);
 }
 async function check(){
-  $('checkVersion').disabled=true;
+  if(busy)return;
+  generation++;
+  lock(true);
+  dismissed=null;
   $('versionResult').textContent='正在检查更新，连接中断时会自动重试…';
   try{
     const result=await send('check');
     if(result.error)throw Error(result.error);
-    render(result.info);
-    showStatus(result.ready);
-    $('versionResult').textContent=current?'新版本已就绪。':'已是最新版本。';
+    render(result);
+    $('checkVersion').textContent='检查更新';
+    $('versionResult').textContent=current?'发现新版本 '+current.version+'。':'已是最新版本。';
   }catch(e){
     const {checkedAt}=await chrome.storage.local.get('checkedAt').catch(()=>({}));
     const last=Number.isFinite(checkedAt)?' 上次成功检查：'+new Date(checkedAt).toLocaleString('zh-CN'):'';
     $('versionResult').textContent=e.message+last;
-  }
-  finally{$('checkVersion').disabled=false}
+    $('checkVersion').textContent='重试检查';
+    render({status:'unknown',info:null});
+  }finally{lock(false)}
 }
-$('upgradeLater').onclick=()=>{$('upgradeBanner').hidden=true};
+async function download(info){
+  const envelope=await releaseRequest();
+  const data=await verifyHeader(envelope);
+  if(data.version!==info.version||rank(data.version)<=rank(version))throw Error('版本已变化，请重新检查。');
+  const bytes=await fetchPart(envelope,'zip');
+  const a=document.createElement('a');
+  a.download='Yezhai-Chrome-'+data.version+'.zip';
+  a.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
+  try{a.click()}finally{setTimeout(()=>URL.revokeObjectURL(a.href),30000)}
+}
+$('upgradeLater').onclick=()=>{dismissed=current?.version;$('upgradeBanner').hidden=true};
 $('upgradeNow').onclick=async()=>{
   const info=current;
-  if(!info)return;
-  if(!info.ready){
-    $('upgradeNow').disabled=true;
-    try{await check()}finally{$('upgradeNow').disabled=false}
+  if(!info||busy||$('upgradeNow').hidden)return;
+  if(info.status==='version_mismatch'){
+    $('upgradeSteps').open=true;
+    $('upgradeSteps').scrollIntoView({block:'nearest'});
     return;
   }
-  $('upgradeNow').disabled=true;
-  $('upgradeLater').hidden=true;
-  $('upgradeNow').textContent='升级中…';
+  generation++;
+  lock(true);
+  $('upgradeNow').textContent=info.ready?'升级中…':'校验中…';
   try{
-    const result=await send('apply',info.version);
-    if(!result?.applied)throw Error(result?.error||'请重新打开侧栏确认版本。');
-    $('upgradeHelp').textContent='已完成安装，正在重新加载…';
+    if(info.ready){
+      const result=await send('apply',info.version);
+      if(!result?.applied)throw Error(result?.error||'请重新打开侧栏确认版本。');
+      $('upgradeHelp').textContent='已完成安装，正在重新加载…';
+      return;
+    }
+    await download(info);
+    $('upgradeSteps').open=true;
+    $('upgradeNow').textContent='再次下载 ZIP';
+    $('upgradeHelp').textContent='已请求下载校验通过的 ZIP。下载完成后请按下方步骤升级，勿卸载旧版。';
   }catch(e){
-    $('upgradeNow').disabled=false;
     const state=await send('state').catch(()=>null);
-    render(state?state.info:info);
-    $('upgradeHelp').textContent=e.message;
+    if(info.ready&&state?.ready){
+      // A rejected apply must not send the user straight back into the same action.
+      render({status:'apply_failed',os:state.os,info:state.info});
+    }else render(state&&!state.error?state:{status:'unknown',info});
+    $('upgradeHelp').textContent=e.message+(info.ready?' 请确认安装状态后再继续。':'');
+    $('versionResult').textContent=e.message;
   }
+  lock(false);
 };
-$('manualZip').onclick=async()=>{
-  const info=current;
-  if(!info||info.ready)return;
-  $('manualZip').disabled=true;
-  try{
-    const envelope=await releaseRequest();
-    const data=await verifyHeader(envelope);
-    if(data.version!==info.version)throw Error('版本已变化，请重新检查。');
-    const bytes=await fetchPart(envelope,'zip');
-    const a=document.createElement('a');
-    a.download='Yezhai-Chrome-'+data.version+'.zip';
-    a.href=URL.createObjectURL(new Blob([bytes],{type:'application/zip'}));
-    a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
-    $('upgradeHelp').textContent='已下载。请解压、替换原插件文件并在扩展程序页重新加载。';
-  }catch(e){$('upgradeHelp').textContent=e.message}
-  finally{$('manualZip').disabled=false}
-};
+$('probeAgain').onclick=refresh;
 $('checkVersion').onclick=check;
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if(area==='local' && changes.updateInfo && !$('upgradeNow').disabled)render(changes.updateInfo.newValue);
+  if(area==='local'&&changes.updateInfo)refresh();
 });
 if(location.hash==='#upgrade')check();
-else send('state').then(({info})=>render(info)).catch(()=>{});
+else refresh();

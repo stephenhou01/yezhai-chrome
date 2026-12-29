@@ -1,3 +1,4 @@
+import {detectInstaller,publicStatus,instructions} from './installer.js';
 import {verifyHeader,releaseRequest,rank,fetchPart,extensionId,host} from './release.js';
 
 const local=chrome.storage.local;
@@ -14,14 +15,12 @@ async function helper(binding,op,data={}){
   if(!response?.ok)throw Error(response?.error||'更新助手未就绪。');
   return response;
 }
-async function binding(){
-  try {
-    const r=await fetch(chrome.runtime.getURL('install-id.json'),{cache:'no-store'});
-    const {binding}=await r.json();
-    const info=await helper(binding,'probe');
-    if(info.version===version)return binding;
-  }catch{}
-  return null;
+async function state(){
+  const {updateInfo}=await local.get('updateInfo');
+  const latest=updateInfo&&rank(updateInfo.version)>rank(version)?updateInfo:null;
+  const mode=publicStatus(await detectInstaller(version),latest);
+  const info=latest?{...latest,...mode}:null;
+  return {...mode,info};
 }
 async function badge(value){
   await chrome.action.setBadgeBackgroundColor({color:'#B94719'});
@@ -37,16 +36,17 @@ async function scan(){
     await chrome.notifications.clear(note);
     return null;
   }
-  const ready=!!await binding();
-  const info={...latest,ready};
+  const mode=publicStatus(await detectInstaller(version),latest);
+  const info={...latest,...mode};
+  const {ready}=mode;
   await local.set({updateInfo:info,checkedAt:Date.now()});
   await badge('新');
   if(notified!==latest.version){
-    const message=ready?'点击后自动安装并重新加载，请先保存当前对话。':'点击检查本机更新助手。';
+    const message=ready?'点击后自动安装并重新加载，请先保存当前对话。':instructions(mode);
     await chrome.notifications.clear(note);
     await chrome.notifications.create(note,{type:'basic',iconUrl:'icon128.png',title:'页摘 '+latest.version+' 可用',
       message,contextMessage:latest.notes.slice(0,90),buttons:[{title:ready?'立即升级':'查看新版'},{title:'稍后'}]})
-      .then(()=>local.set({notified:latest.version})).catch(()=>{});
+      .then(()=>local.set({notified:latest.version,notifiedInstall:ready})).catch(()=>{});
   }
   return info;
 }
@@ -89,10 +89,15 @@ async function update(expected){
       await check();
       throw Error('发布版本已变化，请查看最新版本后重试。');
     }
-    const key=await binding();
-    if(!key){await check();throw Error('更新助手未连接，已停止安装。请重新检测助手。')}
+    const before=await detectInstaller(version);
+    const mode=publicStatus(before,latest);
+    if(!mode.ready)throw Error(instructions(mode));
     const files=await fetchPart(envelope,'files');
-    const result=await helper(key,'apply',{header:envelope.header,signature:envelope.signature,files});
+    // The helper can disconnect or be rebound while the payload is downloading.
+    const after=await detectInstaller(version);
+    if(!after.binding)throw Error(instructions(after));
+    if(after.os!==before.os||after.binding!==before.binding)throw Error('安装目录绑定已变化，已停止升级。请重新检查更新。');
+    const result=await helper(after.binding,'apply',{header:envelope.header,signature:envelope.signature,files});
     if(result.version!==expected)throw Error('安装版本未确认，请在扩展程序页检查。');
     try{
       await local.set({upgradeTarget:expected,nextUpdateCheck:Date.now()+day});
@@ -104,8 +109,10 @@ async function review(){
   await chrome.tabs.create({url:address+'#upgrade'});
 }
 async function clicked(){
-  const {updateInfo}=await local.get('updateInfo');
-  if(!updateInfo?.ready)return review();
+  // A notification originally offering only "view" never grants install consent.
+  const {notified,notifiedInstall}=await local.get(['notified','notifiedInstall']);
+  const {info:updateInfo}=await state();
+  if(!notifiedInstall||!updateInfo?.ready||notified!==updateInfo.version)return review();
   try{await update(updateInfo.version)}
   catch(e){
     await chrome.notifications.create('yezhai-failed',{type:'basic',iconUrl:'icon128.png',title:'页摘未完成升级',message:e.message});
@@ -130,11 +137,11 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
     if(message.action==='apply') {await update(message.version);return {applied:true}}
     if(message.action==='check'){
       const info=await check();
-      return {info,ready:info?.ready??!!await binding()};
+      return {...publicStatus(info||await detectInstaller(version)),info};
     }
-    if(message.action==='helper')return {ready:!!await binding()};
+    if(message.action==='helper')return publicStatus(await detectInstaller(version));
     wake();
-    return {info:(await local.get('updateInfo')).updateInfo||null};
+    return state();
   })().then(reply,e=>reply({error:e instanceof TypeError?'连接更新服务失败，请稍后重试。':e.message}));
   return true;
 });

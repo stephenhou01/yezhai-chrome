@@ -89,14 +89,17 @@
 日常使用只需下载正式版。未绑定更新助手时，先备份数据，退出 Chrome 后把新版解压到原插件目录，确认 manifest.json 仍在原位置，重新打开 Chrome 并在扩展管理页重新加载。下方的签名发布命令供持有发布私钥的维护者使用。
 
 
-**接收更新**　已绑定助手的 Mac 首次从旧版接入时，在 `chrome://extensions/` 保持「开发者模式」开启，点击页摘卡片上的 ↻，确认版本号。不要卸载。2.4.1 起每 24 小时在后台检查一次，关闭侧栏也生效。Chrome 关闭或设备睡眠时错过的检查，会在下次启动或唤醒后补做。失败后约一小时重试。也可随时点「检查更新」。无需登录页摘。
+**接收更新**　Windows 首次使用请按[安装与恢复说明](windows-updates.md)绑定助手。Windows 和 Mac 绑定后在 `chrome://extensions/` 保持「开发者模式」开启，点击页摘卡片上的 ↻，确认版本号。不要卸载。2.4.1 起每 24 小时在后台检查一次，关闭侧栏也生效。Chrome 关闭或设备睡眠时错过的检查，会在下次启动或唤醒后补做。失败后约一小时重试。也可随时点「检查更新」。无需登录页摘。
 
 有新版时，工具栏会显示「新」，侧栏展示更新说明。先保存需要的对话，再点击系统通知或侧栏的「立即升级」。助手验证签名和文件，备份原目录并替换，随后 Chrome 重新加载页摘。如果系统关闭了 Chrome 通知，仍可用侧栏升级。安装成功无需解压或再次确认。设置页会显示助手状态。未连接时点「重新检测助手」只会重试连接，手动下载是单独的选项。
 
 **发布新版**　在发布用的 Mac 上修改项目里的 `extension/`，测试后双击根目录的 `发布新版.command`，填写简短说明或直接回车。也可在根目录执行 `npm run release -- "本次更新说明"`。本地版本与云端一致时，脚本会自动递增末位版本号，签名、上传到 Vercel 并回读校验。看到「已发布并通过回读校验」即完成。插件正式渠道需要单独发布签名包。仅修改插件时无需重新部署网页。
 
 - 请妥善离线备份发布私钥 `~/.config/yezhai-publisher/release.pem`，仅限本人读取，切勿发给插件用户、提交到 Git 或放到服务器。更新服务只接受有效签名和更高版本号。若需回退功能，请将修复后的代码发布为更高版本。
-- 助手按 Chrome 插件 ID 和安装目录绑定，不随账号同步。请勿直接编辑已安装副本或删除其中的 `install-id.json`。检测到已安装文件被修改时会中止升级。历史程序文件保存在 `~/Library/Application Support/YezhaiUpdater/backups/`，收藏和配置仍由 Chrome 保存，需另外备份。
+- 助手按 Chrome 插件 ID 和安装目录绑定，不随账号同步。请勿直接编辑已安装副本或删除其中的 `install-id.json`。检测到已安装文件被修改时会中止升级。Windows 备份在 `%LOCALAPPDATA%\YezhaiUpdater\backups`，Mac 备份在 `~/Library/Application Support/YezhaiUpdater/backups/`。收藏和配置由 Chrome 保存，需另外备份。
+- 签名前和提升已有签名包时，脚本都会检查[更新兼容性](requirements.md)。合并源码不会发布新版。发布前请先同步正式渠道的最新源码，不能用旧版源码覆盖已发布的功能。
+
+### Mac 助手维护
 - 开发验证可在发布机运行 `npm run build:mac` 和 `npm run pack:local -- "本地验证"`，生成助手和本地签名包，不会上传。首次绑定时用 `node scripts/install-mac.mjs "<已安装的页摘副本目录>" ".build/release-2.4.1.json"`，按实际版本替换包名。该命令会备份并替换指定目录，不能指向源码目录。已绑定的 Mac 无需重复执行。
 
 - 本机的程序文件放在 `~/Library/Application Support/YezhaiUpdater/extension`，原 Chrome 扩展入口保留为指向此目录的链接。这样助手只需读写自己的目录。不要把下载的 ZIP 拖入 Chrome 覆盖已绑定的安装。若旧版助手仍绑定在 Chrome 默认用户的 UnpackedExtensions 目录，可在原发布机运行 `node scripts/relocate-mac.mjs` 核对签名、备份并迁移。脚本保留原入口和扩展 ID，不更改 Chrome 偏好。
